@@ -778,10 +778,11 @@ export default function GraphView({ ontology, selectedItem, onSelectClass, onSel
   }
 
   // 확장한 노드와 그 이웃이 한눈에 보이도록 카메라를 부드럽게 옮긴다. (확대는 하지 않는다)
-  function focusCamera(cy, bb) {
+  function focusCamera(cy, bb, allowZoomIn = false) {
     const pad = 80
     const w = cy.width(), h = cy.height()
-    const zoom = Math.max(cy.minZoom(), Math.min(cy.zoom(), (w - 2 * pad) / bb.w, (h - 2 * pad) / bb.h))
+    const fit  = Math.min((w - 2 * pad) / bb.w, (h - 2 * pad) / bb.h)
+    const zoom = Math.max(cy.minZoom(), Math.min(allowZoomIn ? Math.min(fit, 1.5) : cy.zoom(), fit))
     cy.animate(
       {
         zoom,
@@ -893,8 +894,10 @@ export default function GraphView({ ontology, selectedItem, onSelectClass, onSel
       ...(name === 'fcose'
         ? {
             ...FCOSE_OPTIONS,
-            randomize: false,
-            fixedNodeConstraint: [...startPos].map(([nodeId, position]) => ({ nodeId, position })),
+            // startPos 가 있으면 그 노드들을 고정, 없으면 처음부터 새로 배치
+            ...(startPos
+              ? { randomize: false, fixedNodeConstraint: [...startPos].map(([nodeId, position]) => ({ nodeId, position })) }
+              : {}),
           }
         : {}),
     }).run()
@@ -940,6 +943,32 @@ export default function GraphView({ ontology, selectedItem, onSelectClass, onSel
     fadeTimerRef.current = setTimeout(() => {
       if (cyRef.current === cy && !cy.destroyed()) cy.elements().removeClass('fade')
     }, 320)
+  }
+
+  // 재배치: 확장/선택 상태는 그대로 두고 현재 보이는 노드 전체의 위치만 다시 계산한다.
+  const handleRelayout = () => {
+    const cy = cyRef.current
+    if (!cy || busyRef.current) return
+    if (!cy.nodes().length) { showToast('재배치할 그래프가 없습니다'); return }
+
+    // 애니메이션 없이 새 배치를 계산하고 겹침을 풀어 목표 위치를 얻은 뒤, 현재 위치에서 목표로 부드럽게 이동한다.
+    const gen = genRef.current
+    const startPos = new Map(cy.nodes().map(n => [n.id(), { ...n.position() }]))
+    runLayoutSync(cy)
+    const pos = new Map(cy.nodes().map(n => [n.id(), { ...n.position() }]))
+    separate(pos, new Set(pos.keys()), null)
+    cy.nodes().forEach(n => n.position(startPos.get(n.id())))
+
+    busyRef.current = true
+    cy.nodes().forEach(n => n.animate({ position: pos.get(n.id()) }, { duration: 600 * MOTION, easing: 'ease-in-out-cubic' }))
+    const xs = [...pos.values()].map(p => p.x), ys = [...pos.values()].map(p => p.y)
+    const x1 = Math.min(...xs) - 50, y1 = Math.min(...ys) - 40
+    focusCamera(cy, { x1, y1, w: Math.max(...xs) + 50 - x1, h: Math.max(...ys) + 60 - y1 }, true)
+    setTimeout(() => {
+      if (genRef.current !== gen) return
+      busyRef.current = false
+      updateActionNode()
+    }, 600 * MOTION + 100)
   }
 
   const handleResetView = () => {
@@ -1046,6 +1075,9 @@ export default function GraphView({ ontology, selectedItem, onSelectClass, onSel
       <div className="graph-controls">
         <button className="graph-btn" onClick={handleFit}>전체 보기</button>
         <button className="graph-btn" onClick={handleToggleLayout}>레이아웃: {curLayout}</button>
+        {ontology && (
+          <button className="graph-btn" onClick={handleRelayout}>재배치</button>
+        )}
         {ontology && (
           <button className="graph-btn" onClick={handleResetView}>그래프 초기화</button>
         )}
