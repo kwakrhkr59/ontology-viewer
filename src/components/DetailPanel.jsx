@@ -2,7 +2,7 @@ import { useState } from 'react'
 import { getDisplayName, getComments, shorten, localName } from '../utils/ttlParser'
 
 function copyToClipboard(text, showToast) {
-  navigator.clipboard.writeText(text).then(() => showToast('URI 복사됨'))
+  navigator.clipboard.writeText(text).then(() => showToast('URI를 복사했습니다'))
 }
 
 function UriRow({ uri, showToast }) {
@@ -128,7 +128,7 @@ export default function DetailPanel({ ontology, selectedItem, onSelectClass, onS
               <line x1="22.5" y1="23.5" x2="29" y2="27" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" opacity=".3"/>
             </svg>
           </div>
-          <p>좌측에서 클래스나<br />속성을 선택하세요</p>
+          <p>왼쪽에서 클래스나<br />속성을 선택하세요</p>
         </div>
       </div>
     )
