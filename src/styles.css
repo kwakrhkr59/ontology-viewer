@@ -752,8 +752,17 @@ body {
   cursor: pointer;
   box-shadow: 0 2px 8px rgba(99, 102, 241, 0.35);
   transition: transform 0.12s;
+  animation: node-action-pop 0.28s cubic-bezier(0.34, 1.56, 0.64, 1) backwards;
 }
 .node-action-btn:hover { transform: scale(1.12); }
+.node-action-btn:active { transform: scale(0.88); }
+@keyframes node-action-pop {
+  from { transform: scale(0); opacity: 0; }
+  to   { transform: scale(1); opacity: 1; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .node-action-btn { animation: none; }
+}
 .node-action-btn--collapse {
   background: var(--surface);
   color: var(--accent);

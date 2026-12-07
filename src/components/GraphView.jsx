@@ -33,8 +33,18 @@ const COLOR_MODES = ['none', 'root', 'tree']
 const COLOR_MODE_LABELS = { none: '색상 · 없음', root: '색상 · 루트', tree: '색상 · 트리' }
 const DEFAULT_STYLE = { bg: '#FFFFFF', border: '#10B981' }
 const FULL_GRAPH_WARN_THRESHOLD = 150
-const EXPAND_CONFIRM_THRESHOLD = 20 // 한 번에 추가되는 노드가 이 수를 넘으면 재확인
+const PAGE_SIZE = 8       // 한 번에 펼치는 이웃 수. 더 있으면 "+N 더보기" 노드로 남긴다.
+const BOX_W = 100         // 노드(라벨 포함) 사이 최소 간격. 이보다 가까우면 겹친 것으로 본다.
+const BOX_H = 68
 const BASE_OWNER = '__base__'      // 최초 뷰(선택/전체 그래프)에서 그려진 요소의 소유자
+
+// ── 모션 ─────────────────────────────────────────────────────
+const MOTION = (typeof window !== 'undefined' && window.matchMedia?.('(prefers-reduced-motion: reduce)').matches) ? 0 : 1
+const NODE_SIZE   = 34
+const FOCUS_SIZE  = 44
+const OVERSHOOT   = 'cubic-bezier(0.34, 1.56, 0.64, 1)' // 살짝 넘쳤다 돌아오는 스프링 느낌
+const SOFT_OUT    = 'ease-out-cubic'
+const DIM_OPACITY = 0.4
 
 const CY_STYLE = [
   {
@@ -68,6 +78,35 @@ const CY_STYLE = [
       'font-weight': 'bold',
       'width': 44,
       'height': 44,
+    },
+  },
+  {
+    selector: 'node.more',
+    style: {
+      'shape': 'round-rectangle',
+      'width': 70,
+      'height': 26,
+      'background-color': '#EEF0FE',
+      'border-width': 1.5,
+      'border-style': 'dashed',
+      'border-color': '#6366F1',
+      'color': '#6366F1',
+      'font-weight': 'bold',
+      'font-size': 10,
+      'text-valign': 'center',
+      'text-margin-y': 0,
+      'text-wrap': 'none',
+    },
+  },
+  { selector: 'node.dim', style: { opacity: DIM_OPACITY } },
+  { selector: 'edge.dim', style: { opacity: 0.25 } },
+  // 포커스 전환 시에만 붙였다 떼는 클래스: 스폰/이동 애니메이션과 충돌하지 않도록 평소엔 transition 이 없다.
+  {
+    selector: '.fade',
+    style: {
+      'transition-property': 'opacity',
+      'transition-duration': '0.35s',
+      'transition-timing-function': 'ease-out',
     },
   },
   {
@@ -107,6 +146,16 @@ const CY_STYLE = [
       'label': 'subClassOf',
       'color': '#99A3BE',
       'font-size': 9,
+    },
+  },
+  {
+    selector: 'edge.more-edge',
+    style: {
+      'width': 1.5,
+      'line-style': 'dotted',
+      'line-color': '#99A3BE',
+      'target-arrow-shape': 'none',
+      'label': '',
     },
   },
 ]
@@ -160,6 +209,10 @@ export default function GraphView({ ontology, selectedItem, onSelectClass, onSel
   const ownersRef           = useRef(new Map())      // 요소 id -> 그 요소를 필요로 하는 확장 노드 uri 집합
   const expansionsRef       = useRef(new Map())      // 확장된 노드 uri -> 그 확장이 필요로 하는 요소 id 집합
   const pendingExpandRef    = useRef(null)           // 대량 확장 재확인 대기 중인 노드
+  const hoveredRef          = useRef(null)           // 마우스가 올라간 노드
+  const busyRef             = useRef(false)          // 확장/접기 애니메이션 진행 중
+  const genRef              = useRef(0)              // 그래프가 새로 그려질 때마다 증가: 늦게 도착한 타이머 무효화용
+  const fadeTimerRef        = useRef(null)
 
   const [colorMode, setColorMode]                       = useState('none')
   const [curLayout, setCurLayout]                       = useState(LAYOUTS[0])
@@ -226,17 +279,51 @@ export default function GraphView({ ontology, selectedItem, onSelectClass, onSel
     }
     container.addEventListener('wheel', handleWheel, { passive: false })
 
+    // 클릭 한 번으로 선택 + 확장. 이미 선택된 노드를 다시 클릭하면 접기(확장할 이웃이 있으면 추가 확장).
     cy.on('tap', 'node', e => {
       const id = e.target.id()
-      if (ontologyRef.current?.classes[id]) onSelectClass(id)
+      if (e.target.data('isMore')) {
+        if (!busyRef.current) expandNode(e.target.data('parentUri'))
+        return
+      }
+      if (!ontologyRef.current?.classes[id]) return
+      if (busyRef.current) return // 애니메이션 중의 연타는 무시
+
+      const wasSelected = selectedUriRef.current === id
+      if (wasSelected) {
+        toggleExpand(id)
+        return
+      }
+      selectedUriRef.current = id
+      onSelectClass(id)
+      const node = cy.getElementById(id)
+      if (node.data('hidden') > 0 || node.data('hiddenEdges') > 0) expandNode(id)
     })
 
-    // 더블탭: 확장할 이웃이 있으면 확장, 없고 확장된 상태면 접기
-    cy.on('dbltap', 'node', e => {
-      const id = e.target.id()
-      if (!ontologyRef.current?.classes[id]) return
-      toggleExpand(id)
+    // 빈 곳 클릭: 그래프의 선택/강조 해제
+    cy.on('tap', e => {
+      if (e.target !== cy) return
+      pendingExpandRef.current = null
+      if (!selectedUriRef.current) return
+      selectedUriRef.current = null
+      cy.nodes().removeClass('focus')
+      updateActionNode()
+      applyDim()
     })
+
+    // 호버/눌림 피드백: 살짝 커졌다가 눌리고 튕겨 돌아온다.
+    cy.on('mouseover', 'node', e => {
+      hoveredRef.current = e.target.id()
+      container.style.cursor = 'pointer'
+      scaleNode(e.target, 1.08, 170, OVERSHOOT)
+    })
+    cy.on('mouseout', 'node', e => {
+      if (hoveredRef.current === e.target.id()) hoveredRef.current = null
+      container.style.cursor = ''
+      scaleNode(e.target, 1, 220, SOFT_OUT)
+    })
+    cy.on('tapstart', 'node', e => scaleNode(e.target, 0.88, 90, SOFT_OUT))
+    cy.on('tapend', 'node', e => scaleNode(e.target, hoveredRef.current === e.target.id() ? 1.08 : 1, 320, OVERSHOOT))
 
     // 선택 노드 옆의 확장/접기 버튼이 팬·줌·배치 변화를 따라가도록 위치 갱신
     cy.on('render', updateActionNode)
@@ -288,11 +375,13 @@ export default function GraphView({ ontology, selectedItem, onSelectClass, onSel
           node.addClass('focus')
           selectedUriRef.current = selectedItem.uri
           updateActionNode()
+          applyDim()
           return
         }
       } else {
         selectedUriRef.current = null
         updateActionNode()
+        applyDim()
         return
       }
     }
@@ -310,6 +399,10 @@ export default function GraphView({ ontology, selectedItem, onSelectClass, onSel
 
   // ── ontology 교체 시 초기화 ────────────────────────────────
   useEffect(() => {
+    genRef.current++
+    busyRef.current = false
+    hoveredRef.current = null
+    cyRef.current?.elements().stop()
     cyRef.current?.elements().remove()
     currentView.current = null
     selectedUriRef.current = null
@@ -444,6 +537,11 @@ export default function GraphView({ ontology, selectedItem, onSelectClass, onSel
   }
 
   function applyGraph(cy, elements) {
+    genRef.current++
+    busyRef.current = false
+    hoveredRef.current = null
+    cy.stop()
+    cy.elements().stop()
     cy.elements().remove()
     expansionsRef.current.clear()
     ownersRef.current.clear()
@@ -454,6 +552,7 @@ export default function GraphView({ ontology, selectedItem, onSelectClass, onSel
     refreshHidden()
     runLayout(cy)
     updateActionNode()
+    applyDim()
   }
 
   // ── 확장 / 접기 ───────────────────────────────────────────
@@ -477,59 +576,228 @@ export default function GraphView({ ontology, selectedItem, onSelectClass, onSel
     const cy  = cyRef.current
     const ont = ontologyRef.current
     const node = cy?.getElementById(uri)
-    if (!cy || !ont || !node || node.empty()) return
+    if (!cy || !ont || !node || node.empty() || busyRef.current) return
 
+    // 아직 그래프에 없는 이웃 중 한 페이지만 펼치고, 나머지는 "+N 더보기" 로 남긴다.
     const { nodeIds, edges } = collectNeighbors(ont, uri)
-    const newNodeIds = [...nodeIds].filter(id => cy.getElementById(id).empty())
-    const newEdges   = edges.filter(e => cy.getElementById(e.data.id).empty())
+    const missing   = [...nodeIds].filter(id => cy.getElementById(id).empty())
+    const pageIds   = missing.slice(0, PAGE_SIZE)
+    const pageSet   = new Set(pageIds)
+    const restCount = missing.length - pageIds.length
+    const exists    = id => cy.getElementById(id).nonempty() || pageSet.has(id)
+    const newEdges  = edges.filter(e =>
+      cy.getElementById(e.data.id).empty() && exists(e.data.source) && exists(e.data.target))
 
-    if (!newNodeIds.length && !newEdges.length) {
+    if (!pageIds.length && !newEdges.length) {
       showToastRef.current('확장할 이웃이 없습니다')
       return
     }
 
-    if (newNodeIds.length > EXPAND_CONFIRM_THRESHOLD && pendingExpandRef.current !== uri) {
-      pendingExpandRef.current = uri
-      showToastRef.current(`이웃 ${newNodeIds.length}개 — 다시 누르면 확장합니다`)
-      return
+    // 이전 "더보기" 노드는 걷어내고 남은 수에 맞춰 다시 만든다.
+    const moreId     = `more::${uri}`
+    const moreEdgeId = `more_edge::${uri}`
+    const prevMore   = cy.getElementById(moreId)
+    if (prevMore.nonempty()) {
+      prevMore.remove()
+      ;[moreId, moreEdgeId].forEach(id => {
+        expansionsRef.current.get(uri)?.delete(id)
+        ownersRef.current.delete(id)
+      })
     }
-    pendingExpandRef.current = null
 
-    // 새 노드는 확장한 노드 주변 원 위에 놓고, 기존 노드는 제자리에 고정한 채 배치한다.
-    const existingIds = cy.nodes().map(n => n.id())
-    const center = node.position()
-    const radius = 120
-    const added = newNodeIds.map((id, i) => {
-      const angle = (2 * Math.PI * i) / newNodeIds.length
-      return {
-        data: makeNodeData(id, ont),
-        position: { x: center.x + radius * Math.cos(angle), y: center.y + radius * Math.sin(angle) },
-      }
-    })
-    cy.add([...added, ...newEdges])
+    const startPos = new Map(cy.nodes().map(n => [n.id(), { ...n.position() }]))
+    const center   = startPos.get(uri)
+    const newNodeIds = restCount > 0 ? [...pageIds, moreId] : pageIds
 
-    // 이 확장이 필요로 하는 모든 요소(이미 있던 것 포함)의 소유자로 등록
-    const ids = new Set([...nodeIds, ...edges.map(e => e.data.id)])
+    cy.add([
+      ...pageIds.map(id => ({ data: makeNodeData(id, ont), position: { ...center } })),
+      ...(restCount > 0
+        ? [
+            { data: { id: moreId, label: `+${restCount} 더보기`, isMore: true, parentUri: uri }, classes: 'more', position: { ...center } },
+            { data: { id: moreEdgeId, source: uri, target: moreId, label: '' }, classes: 'more-edge' },
+          ]
+        : []),
+      ...newEdges,
+    ])
+
+    // 이 확장이 필요로 하는 요소(이미 있던 것 포함)의 소유자로 등록
+    const ids = new Set()
+    nodeIds.forEach(id => { if (cy.getElementById(id).nonempty()) ids.add(id) })
+    edges.forEach(e => { if (cy.getElementById(e.data.id).nonempty()) ids.add(e.data.id) })
+    if (restCount > 0) { ids.add(moreId); ids.add(moreEdgeId) }
+    const prevIds = expansionsRef.current.get(uri) ?? new Set()
     ids.forEach(id => {
+      prevIds.add(id)
       if (!ownersRef.current.has(id)) ownersRef.current.set(id, new Set())
       ownersRef.current.get(id).add(uri)
     })
-    expansionsRef.current.set(uri, ids)
+    expansionsRef.current.set(uri, prevIds)
     node.addClass('expanded')
-
     refreshHidden()
-    runExpandLayout(cy, uri, existingIds)
+
+    // 1) 애니메이션 없이 최종 위치를 계산: fcose 일 때는 바깥쪽 부채꼴 + 겹침 해소, 그 외는 해당 레이아웃으로 전체 재배치
+    if (LAYOUTS[layoutIdx.current] === 'fcose') {
+      const pos = arrangeFan(startPos, uri, newNodeIds)
+      separate(pos, new Set(newNodeIds), uri)
+      pos.forEach((p, id) => cy.getElementById(id).position(p))
+    } else {
+      runLayoutSync(cy, startPos)
+    }
+    const targets = new Map(cy.nodes().map(n => [n.id(), { ...n.position() }]))
+    const bb = cy.getElementById(uri).closedNeighborhood().boundingBox()
+
+    // 2) 시작 상태(기존 노드는 원래 자리, 새 노드는 부모 위치)로 되돌린 뒤 3) 애니메이션으로 펼친다.
+    const newSet   = new Set(newNodeIds)
+    const newNodes = cy.nodes().filter(n => newSet.has(n.id()))
+    const newEdgeIds = new Set(newEdges.map(e => e.data.id))
+    if (restCount > 0) newEdgeIds.add(moreEdgeId)
+    const newEdgeEles = cy.edges().filter(e => newEdgeIds.has(e.id()))
+    cy.nodes().forEach(n => n.position(startPos.get(n.id()) ?? { ...center }))
+    playSpawn(cy, newNodes, newEdgeEles, startPos, targets)
+    focusCamera(cy, bb)
     updateActionNode()
   }
 
-  function collapseNode(uri) {
-    const cy  = cyRef.current
-    const ids = expansionsRef.current.get(uri)
-    if (!cy || !ids) return
-    expansionsRef.current.delete(uri)
-    cy.getElementById(uri).removeClass('expanded')
+  // 확장한 노드 둘레에 새 노드 자리를 정한다. 그래프 중심에서 멀어지는 쪽(바깥쪽)부터 부채꼴로 채우고,
+  // 이미 노드가 있는 자리는 건너뛰며, 모자라면 바깥 고리로 넘어간다. 기존 노드를 포함한 전체 위치 맵을 돌려준다.
+  function arrangeFan(startPos, uri, newIds) {
+    const pos = new Map([...startPos].map(([id, p]) => [id, { ...p }]))
+    const P = startPos.get(uri)
+    let sx = 0, sy = 0
+    startPos.forEach(p => { sx += p.x; sy += p.y })
+    const dx = P.x - sx / startPos.size
+    const dy = P.y - sy / startPos.size
+    const base = Math.hypot(dx, dy) < 40 ? -Math.PI / 2 : Math.atan2(dy, dx) // 중심 노드는 위쪽부터 양옆으로
 
-    // 다른 확장/기본 뷰가 필요로 하지 않는 요소만 제거
+    const taken = [...pos.values()]
+    const collides = (x, y) => taken.some(o => Math.abs(o.x - x) < BOX_W && Math.abs(o.y - y) < BOX_H)
+
+    newIds.forEach(id => {
+      let spot = null
+      for (let ring = 0; ring < 10 && !spot; ring++) {
+        const r     = 135 + ring * 95
+        const step  = Math.max(0.3, 108 / r)
+        const slots = Math.floor((2 * Math.PI) / step)
+        for (let j = 0; j < slots && !spot; j++) {
+          const off = (j % 2 ? 1 : -1) * Math.ceil(j / 2) * step // 0, +s, -s, +2s, -2s ...
+          const x = P.x + r * Math.cos(base + off)
+          const y = P.y + r * Math.sin(base + off)
+          if (!collides(x, y)) spot = { x, y }
+        }
+      }
+      if (!spot) spot = { x: P.x + 135, y: P.y }
+      pos.set(id, spot)
+      taken.push(spot)
+    })
+    return pos
+  }
+
+  // 겹침 해소: 새 노드가 낀 겹친 쌍을 반복해서 밀어낸다. 새 노드가 많이 움직이고 기존 노드는 조금만, 부모는 거의 고정.
+  function separate(pos, newSet, uri) {
+    const ids = [...pos.keys()]
+    const weight = id => (id === uri ? 0.05 : newSet.has(id) ? 1 : 0.3)
+    for (let iter = 0; iter < 40; iter++) {
+      let moved = false
+      for (let i = 0; i < ids.length; i++) {
+        for (let j = i + 1; j < ids.length; j++) {
+          const a = ids[i], b = ids[j]
+          if (!newSet.has(a) && !newSet.has(b)) continue
+          const pa = pos.get(a), pb = pos.get(b)
+          const ox = BOX_W - Math.abs(pa.x - pb.x)
+          const oy = BOX_H - Math.abs(pa.y - pb.y)
+          if (ox <= 0 || oy <= 0) continue
+          moved = true
+          const wa = weight(a), wb = weight(b)
+          const shareA = wb / (wa + wb), shareB = wa / (wa + wb)
+          if (ox < oy) {
+            const sign = pa.x >= pb.x ? 1 : -1
+            pa.x += sign * ox * shareA
+            pb.x -= sign * ox * shareB
+          } else {
+            const sign = pa.y >= pb.y ? 1 : -1
+            pa.y += sign * oy * shareA
+            pb.y -= sign * oy * shareB
+          }
+        }
+      }
+      if (!moved) break
+    }
+  }
+
+  // 새 노드는 부모에서 0 크기로 시작해 스프링처럼 튀어나오고(순차), 간선은 뒤따라 나타난다.
+  function playSpawn(cy, newNodes, newEdges, startPos, targets) {
+    const gen     = genRef.current
+    const count   = newNodes.length
+    const stagger = Math.min(50, 360 / Math.max(count, 1)) * MOTION
+    const dur     = 520 * MOTION
+
+    busyRef.current = true
+    newNodes.addClass('spawning')
+    newNodes.style({ opacity: 0, width: 4, height: 4 })
+    newEdges.style('opacity', 0)
+
+    newNodes.forEach((nd, i) => {
+      setTimeout(() => {
+        if (genRef.current !== gen || nd.removed()) return
+        nd.animate({ position: targets.get(nd.id()) }, { duration: dur, easing: OVERSHOOT })
+        nd.animate(
+          { style: { opacity: 1, width: nd.hasClass('more') ? 70 : NODE_SIZE, height: nd.hasClass('more') ? 26 : NODE_SIZE } },
+          {
+            duration: dur * 0.6,
+            easing: SOFT_OUT,
+            queue: false,
+            complete: () => { nd.removeStyle('opacity width height'); nd.removeClass('spawning') },
+          }
+        )
+      }, i * stagger)
+    })
+
+    // 배치 변화로 위치가 바뀌는 기존 노드(fcose 외 레이아웃)는 부드럽게 이동
+    cy.nodes().not(newNodes).forEach(n => {
+      const from = startPos.get(n.id()), to = targets.get(n.id())
+      if (from && to && (Math.abs(from.x - to.x) > 0.5 || Math.abs(from.y - to.y) > 0.5)) {
+        n.animate({ position: to }, { duration: 450 * MOTION, easing: SOFT_OUT })
+      }
+    })
+
+    setTimeout(() => {
+      if (genRef.current !== gen) return
+      newEdges.animate({ style: { opacity: 1 } }, {
+        duration: 300 * MOTION,
+        easing: 'ease-out',
+        complete: () => newEdges.removeStyle('opacity'),
+      })
+    }, count * stagger * 0.5 + 120 * MOTION)
+
+    setTimeout(() => {
+      if (genRef.current !== gen) return
+      busyRef.current = false
+      applyDim()
+      updateActionNode()
+    }, count * stagger + dur + 120)
+  }
+
+  // 확장한 노드와 그 이웃이 한눈에 보이도록 카메라를 부드럽게 옮긴다. (확대는 하지 않는다)
+  function focusCamera(cy, bb) {
+    const pad = 80
+    const w = cy.width(), h = cy.height()
+    const zoom = Math.max(cy.minZoom(), Math.min(cy.zoom(), (w - 2 * pad) / bb.w, (h - 2 * pad) / bb.h))
+    cy.animate(
+      {
+        zoom,
+        pan: { x: w / 2 - (bb.x1 + bb.w / 2) * zoom, y: h / 2 - (bb.y1 + bb.h / 2) * zoom },
+      },
+      { duration: 560 * MOTION, easing: 'ease-in-out-cubic' }
+    )
+  }
+
+  // 접기: 이 확장이 필요로 하던 요소 중 더 이상 아무도 필요로 하지 않는 것의 id 를 모은다.
+  function releaseExpansion(uri, out) {
+    const ids = expansionsRef.current.get(uri)
+    if (!ids) return
+    expansionsRef.current.delete(uri)
+    cyRef.current?.getElementById(uri).removeClass('expanded')
+
     const orphaned = []
     ids.forEach(id => {
       const owners = ownersRef.current.get(id)
@@ -540,13 +808,46 @@ export default function GraphView({ ontology, selectedItem, onSelectClass, onSel
         orphaned.push(id)
       }
     })
-
+    out.push(...orphaned)
     // 제거되는 노드가 스스로 확장돼 있었다면 그 확장도 함께 접는다.
-    orphaned.forEach(id => { if (expansionsRef.current.has(id)) collapseNode(id) })
-    cy.remove(orphaned.map(id => cy.getElementById(id)).reduce((acc, el) => acc.union(el), cy.collection()))
+    orphaned.forEach(id => releaseExpansion(id, out))
+  }
 
-    refreshHidden()
-    updateActionNode()
+  function collapseNode(uri) {
+    const cy = cyRef.current
+    if (!cy || busyRef.current || !expansionsRef.current.has(uri)) return
+
+    const gen = genRef.current
+    const out = []
+    releaseExpansion(uri, out)
+
+    const leaving = out
+      .map(id => cy.getElementById(id))
+      .reduce((acc, el) => acc.union(el), cy.collection())
+    const leavingNodes = leaving.nodes()
+    const parentPos = { ...cy.getElementById(uri).position() }
+    const dur = 320 * MOTION
+
+    busyRef.current = true
+    if (hoveredRef.current && leaving.some(el => el.id() === hoveredRef.current)) hoveredRef.current = null
+    leaving.addClass('leaving')
+    leaving.stop()
+
+    // 노드는 부모 쪽으로 빨려 들어가며 작아지고, 간선은 먼저 사라진다.
+    leaving.edges().animate({ style: { opacity: 0 } }, { duration: dur * 0.6, easing: 'ease-in' })
+    leavingNodes.forEach(nd => {
+      nd.animate({ position: { ...parentPos } }, { duration: dur, easing: 'ease-in-cubic' })
+      nd.animate({ style: { opacity: 0, width: 4, height: 4 } }, { duration: dur, easing: 'ease-in', queue: false })
+    })
+
+    setTimeout(() => {
+      if (genRef.current !== gen) return
+      leaving.remove()
+      busyRef.current = false
+      refreshHidden()
+      applyDim()
+      updateActionNode()
+    }, dur + 40)
   }
 
   function toggleExpand(uri) {
@@ -581,30 +882,64 @@ export default function GraphView({ ontology, selectedItem, onSelectClass, onSel
     )
   }
 
-  // 기존 노드 위치를 고정하고 새 노드만 자리 잡게 한다. (fcose 외 레이아웃은 전체 재배치)
-  function runExpandLayout(cy, uri, existingIds) {
+  // 애니메이션 없이 배치만 계산한다. fcose 는 기존 노드를 제자리에 고정하고 새 노드만 자리 잡게 한다.
+  function runLayoutSync(cy, startPos) {
     const name = LAYOUTS[layoutIdx.current]
-    if (name !== 'fcose') { runLayout(cy); return }
-
-    const layout = cy.layout({
-      name: 'fcose',
-      animate: true,
-      animationDuration: 350,
+    cy.layout({
+      name,
+      animate: false,
       padding: 50,
       nodeDimensionsIncludeLabels: true,
-      ...FCOSE_OPTIONS,
-      randomize: false,
-      fixedNodeConstraint: existingIds.map(id => ({ nodeId: id, position: { ...cy.getElementById(id).position() } })),
-    })
-    // 새로 생긴 이웃이 화면 밖이면 확장한 노드 주변이 보이도록 이동
-    layout.one('layoutstop', () => {
-      const hood = cy.getElementById(uri).closedNeighborhood()
-      const bb = hood.renderedBoundingBox()
-      if (bb.x1 < 0 || bb.y1 < 0 || bb.x2 > cy.width() || bb.y2 > cy.height()) {
-        cy.animate({ fit: { eles: hood, padding: 60 }, duration: 300 })
+      ...(name === 'fcose'
+        ? {
+            ...FCOSE_OPTIONS,
+            randomize: false,
+            fixedNodeConstraint: [...startPos].map(([nodeId, position]) => ({ nodeId, position })),
+          }
+        : {}),
+    }).run()
+  }
+
+  // 호버/눌림 시 노드 크기를 스프링처럼 바꾼다. 기본 크기로 돌아오면 임시 스타일을 걷어낸다.
+  function scaleNode(node, k, duration, easing) {
+    if (!node || node.removed() || node.hasClass('spawning') || node.hasClass('leaving') || node.hasClass('more')) return
+    const base = node.hasClass('focus') ? FOCUS_SIZE : NODE_SIZE
+    node.scratch('_k', k)
+    node.animate(
+      { style: { width: base * k, height: base * k } },
+      {
+        duration: duration * MOTION,
+        easing,
+        queue: false,
+        complete: () => { if (node.scratch('_k') === 1) node.removeStyle('width height') },
+      }
+    )
+  }
+
+  // 선택된 노드의 이웃만 선명하게 두고 나머지는 살짝 흐리게 한다.
+  function applyDim() {
+    const cy = cyRef.current
+    if (!cy || cy.destroyed()) return
+    const centerId = selectedUriRef.current // 호버만으로는 흐리게 하지 않는다 (번쩍임 방지)
+    const center   = centerId ? cy.getElementById(centerId) : null
+
+    const els = cy.elements().not('.spawning').not('.leaving')
+    clearTimeout(fadeTimerRef.current)
+    els.addClass('fade')
+    // transition 클래스가 먼저 적용된 뒤 dim 을 토글해야 서서히 바뀐다.
+    requestAnimationFrame(() => {
+      if (cyRef.current !== cy || cy.destroyed()) return
+      if (!center || center.empty()) {
+        els.removeClass('dim')
+      } else {
+        const hood = center.closedNeighborhood()
+        els.not(hood).addClass('dim')
+        els.intersection(hood).removeClass('dim')
       }
     })
-    layout.run()
+    fadeTimerRef.current = setTimeout(() => {
+      if (cyRef.current === cy && !cy.destroyed()) cy.elements().removeClass('fade')
+    }, 320)
   }
 
   const handleResetView = () => {
@@ -624,7 +959,8 @@ export default function GraphView({ ontology, selectedItem, onSelectClass, onSel
     cy.layout({
       name: layoutName,
       animate: true,
-      animationDuration: 350,
+      animationDuration: 450 * MOTION,
+      animationEasing: 'ease-out-cubic',
       padding: 50,
       nodeDimensionsIncludeLabels: true,
       ...(layoutName === 'fcose' ? FCOSE_OPTIONS : {}),
@@ -697,12 +1033,12 @@ export default function GraphView({ ontology, selectedItem, onSelectClass, onSel
       )}
 
       {actionNode && (
-        <div className="node-actions" style={{ left: actionNode.x, top: actionNode.y }}>
+        <div className="node-actions" key={actionNode.uri} style={{ left: actionNode.x, top: actionNode.y }}>
           {actionNode.canExpand && (
-            <button className="node-action-btn" title="이웃 노드 확장 (더블탭)" onClick={() => expandNode(actionNode.uri)}>＋</button>
+            <button className="node-action-btn" title="이웃 노드 확장 (노드 클릭)" onClick={() => expandNode(actionNode.uri)}>＋</button>
           )}
           {actionNode.expanded && (
-            <button className="node-action-btn node-action-btn--collapse" title="확장한 노드 접기" onClick={() => collapseNode(actionNode.uri)}>－</button>
+            <button className="node-action-btn node-action-btn--collapse" title="확장한 노드 접기 (선택된 노드 다시 클릭)" onClick={() => collapseNode(actionNode.uri)}>－</button>
           )}
         </div>
       )}
@@ -753,7 +1089,7 @@ export default function GraphView({ ontology, selectedItem, onSelectClass, onSel
             <div className="legend-item"><div className="legend-dot" style={{ background: '#fff', border: '2px solid #10B981' }} />연결 클래스</div>
             <div className="legend-item"><div className="legend-line" style={{ background: '#F59E0B' }} />Object Property</div>
             <div className="legend-item"><div className="legend-dashed" style={{ borderColor: '#CDD4ED' }} />SubClassOf</div>
-            <div className="legend-item" style={{ color: '#99A3BE' }}>(+N) 숨은 이웃 · ＋/더블탭으로 확장</div>
+            <div className="legend-item" style={{ color: '#99A3BE' }}>(+N) 숨은 이웃 · 클릭하면 확장, 다시 클릭하면 접기</div>
           </>
         ) : null}
       </div>
