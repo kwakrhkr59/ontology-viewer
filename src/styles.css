@@ -719,12 +719,8 @@ body {
 .legend-pop-section { padding: 10px 14px; display: flex; flex-direction: column; gap: 8px; }
 .legend-pop-section + .legend-pop-section { border-top: 1px solid var(--border); }
 .legend-pop-row { display: flex; align-items: center; gap: 10px; font-size: 11px; font-weight: 500; color: var(--text2); }
-.legend-chip {
-  flex-shrink: 0; min-width: 48px; text-align: center; font-size: 10px; font-weight: 700;
-  color: var(--text2); background: var(--surface3); border-radius: 10px; padding: 1px 6px;
-}
 .legend-more {
-  flex-shrink: 0; width: 24px; height: 24px; margin: 0 12px; border-radius: 50%;
+  flex-shrink: 0; width: 24px; height: 24px; border-radius: 50%;
   display: flex; align-items: center; justify-content: center;
   background: #DFE1FC; color: var(--accent-d); font-size: 10px; font-weight: 700;
 }
@@ -785,6 +781,33 @@ body {
   background: var(--surface);
   color: var(--accent);
 }
+
+/* 노드 우클릭: 펼칠 범위 */
+.scope-menu {
+  position: absolute;
+  z-index: 14;
+  width: 208px;
+  max-height: min(420px, calc(100% - 16px));
+  overflow-y: auto;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  box-shadow: 0 8px 28px rgba(0, 0, 0, 0.12);
+  padding: 6px;
+  animation: gt-menu-in 0.16s ease-out;
+}
+.scope-title { padding: 6px 8px 8px; font-size: 12px; font-weight: 700; color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.scope-group { border-top: 1px solid var(--border); padding: 4px 0; }
+.scope-group:last-child { padding-bottom: 0; }
+.scope-heading { padding: 4px 8px; font-size: 11px; color: var(--text3); }
+.scope-row { display: flex; align-items: center; gap: 8px; padding: 5px 8px; border-radius: 6px; font-size: 12px; color: var(--text); cursor: pointer; user-select: none; }
+.scope-row:hover { background: var(--surface2); }
+.scope-row input { margin: 0; accent-color: var(--accent); cursor: pointer; }
+.scope-row--empty { opacity: 0.4; cursor: default; }
+.scope-row--empty:hover { background: none; }
+.scope-row--empty input { cursor: default; }
+.scope-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.scope-count { color: var(--text3); font-variant-numeric: tabular-nums; }
 
 /* ══════════════════════════════════════════
    DROP OVERLAY

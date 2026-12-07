@@ -2,6 +2,7 @@ import { useRef, useEffect, useLayoutEffect, useCallback, useState, useMemo } fr
 import cytoscape from 'cytoscape'
 import fcose from 'cytoscape-fcose'
 import { getDisplayName, shorten } from '../utils/ttlParser'
+import ScopeMenu from './ScopeMenu'
 
 cytoscape.use(fcose)
 
@@ -269,6 +270,8 @@ export default function GraphView({ ontology, selectedItem, onSelectClass, onSel
   const [actionNode, setActionNode]                     = useState(null)
   const [pointedId, setPointedId]                       = useState(null) // 마우스가 올라간 노드 (확장/접기 버튼 표시용)
   const pointTimerRef                                   = useRef(null)
+  const [scopeMenu, setScopeMenu]                       = useState(null)
+  const scopeRef                                        = useRef(new Map()) // 우클릭으로 범위를 정한 노드 → 켜 둔 항목
   const [hasGraph, setHasGraph]                         = useState(false)
 
   useEffect(() => { ontologyRef.current = ontology }, [ontology])
@@ -386,6 +389,12 @@ export default function GraphView({ ontology, selectedItem, onSelectClass, onSel
       else afterResize(cy, expandIfAny)
     })
 
+    // 우클릭(터치는 길게 누르기): 확장 범위 메뉴
+    cy.on('cxttap', 'node', e => openScopeMenu(e.target))
+    cy.on('taphold', 'node', e => {
+      if (e.originalEvent?.type.startsWith('touch')) openScopeMenu(e.target)
+    })
+
     // 빈 곳 클릭: 그래프의 선택/강조 해제
     cy.on('tap', e => {
       if (e.target !== cy) return
@@ -501,6 +510,8 @@ export default function GraphView({ ontology, selectedItem, onSelectClass, onSel
     expansionsRef.current.clear()
     pendingExpandRef.current = null
     setActionNode(null)
+    setScopeMenu(null)
+    scopeRef.current.clear()
     setAwaitingFullGraphConfirm(false)
     setHasGraph(false)
   }
@@ -697,6 +708,8 @@ export default function GraphView({ ontology, selectedItem, onSelectClass, onSel
     cy.elements().stop()
     cy.elements('.leaving').remove()
     cy.elements().removeClass('spawning fade').removeStyle('opacity width height')
+    scopeRef.current.clear()
+    setScopeMenu(null)
     expansionsRef.current.clear()
     ownersRef.current.clear()
     pendingExpandRef.current = null
@@ -778,7 +791,7 @@ export default function GraphView({ ontology, selectedItem, onSelectClass, onSel
     if (!cy || !ont) return
     cy.batch(() => {
       cy.nodes().forEach(node => {
-        const { nodeIds, edges } = collectNeighbors(ont, node.id())
+        const { nodeIds, edges } = scopedNeighbors(ont, node.id())
         let hidden = 0
         nodeIds.forEach(id => { if (cy.getElementById(id).empty()) hidden++ })
         const hiddenEdges = edges.filter(e => cy.getElementById(e.data.id).empty()).length
@@ -787,24 +800,46 @@ export default function GraphView({ ontology, selectedItem, onSelectClass, onSel
     })
   }
 
-  function expandNode(uri) {
+  // 이 간선이 uri 에서 볼 때 어떤 항목인지: super, sub, out:속성, in:속성
+  function scopeKeys(uri, { source, target, propUri }) {
+    const keys = []
+    if (source === uri) keys.push(propUri ? `out:${propUri}` : 'super')
+    if (target === uri) keys.push(propUri ? `in:${propUri}` : 'sub')
+    return keys
+  }
+
+  // 우클릭으로 범위를 정한 노드는 켜 둔 항목만 이웃으로 친다.
+  function scopedNeighbors(ont, uri) {
+    const all = collectNeighbors(ont, uri)
+    const scope = scopeRef.current.get(uri)
+    if (!scope) return all
+    const edges = all.edges.filter(e => scopeKeys(uri, e.data).some(k => scope.has(k)))
+    const nodeIds = new Set(edges.flatMap(e => [e.data.source, e.data.target]))
+    nodeIds.delete(uri)
+    return { nodeIds, edges }
+  }
+
+  // only: 이번에 새로 켠 항목. 주어지면 그 항목만 펼치고 나머지는 더보기에 남긴다.
+  function expandNode(uri, only) {
     const cy  = cyRef.current
     const ont = ontologyRef.current
     const node = cy?.getElementById(uri)
     if (!cy || !ont || !node || node.empty() || busyRef.current) return
 
     // 아직 그래프에 없는 이웃 중 한 페이지만 펼치고, 나머지는 "+N" 더보기 노드로 남긴다.
-    const { nodeIds, edges } = collectNeighbors(ont, uri)
-    const missing   = [...nodeIds].filter(id => cy.getElementById(id).empty())
-    const pageIds   = missing.slice(0, PAGE_SIZE)
+    const { nodeIds, edges } = scopedNeighbors(ont, uri)
+    const missing = [...nodeIds].filter(id => cy.getElementById(id).empty())
+    const wanted  = !only ? missing : missing.filter(id => edges.some(e =>
+      (e.data.source === id || e.data.target === id) && scopeKeys(uri, e.data).some(k => only.has(k))))
+    const pageIds   = wanted.slice(0, PAGE_SIZE)
     const pageSet   = new Set(pageIds)
     const restCount = missing.length - pageIds.length
     const exists    = id => cy.getElementById(id).nonempty() || pageSet.has(id)
     const newEdges  = edges.filter(e =>
       cy.getElementById(e.data.id).empty() && exists(e.data.source) && exists(e.data.target))
 
-    if (!pageIds.length && !newEdges.length) {
-      showToastRef.current('더 펼칠 항목이 없습니다')
+    if (!pageIds.length && !newEdges.length && !(only && restCount > 0)) {
+      if (!only) showToastRef.current('더 펼칠 항목이 없습니다')
       return
     }
 
@@ -1029,6 +1064,141 @@ export default function GraphView({ ontology, selectedItem, onSelectClass, onSel
     orphaned.forEach(id => releaseExpansion(id, out))
   }
 
+  // ── 확장 범위 (우클릭 메뉴) ─────────────────────────────────
+  // 지금 켜져 있는 항목. 범위를 정한 적이 없으면 화면에 보이는 연결을 기준으로 한다.
+  function includedKeys(uri) {
+    const scope = scopeRef.current.get(uri)
+    if (scope) return new Set(scope)
+    const cy = cyRef.current
+    const keys = new Set()
+    collectNeighbors(ontologyRef.current, uri).edges.forEach(e => {
+      const el = cy.getElementById(e.data.id)
+      if (el.nonempty() && !el.hasClass('leaving')) scopeKeys(uri, e.data).forEach(k => keys.add(k))
+    })
+    return keys
+  }
+
+  function openScopeMenu(node) {
+    const ont = ontologyRef.current
+    const uri = node.id()
+    if (!ont?.classes[uri] || busyRef.current) return
+
+    const neighbors = new Map() // 항목 → 이웃 클래스
+    collectNeighbors(ont, uri).edges.forEach(({ data }) => {
+      scopeKeys(uri, data).forEach(key => {
+        if (!neighbors.has(key)) neighbors.set(key, new Set())
+        neighbors.get(key).add(data.source === uri ? data.target : data.source)
+      })
+    })
+    const row = (id, label, test) => {
+      const keys = [...neighbors.keys()].filter(test)
+      return { id, label, keys, count: new Set(keys.flatMap(k => [...neighbors.get(k)])).size }
+    }
+    const properties = [...neighbors.keys()]
+      .filter(k => k.includes(':'))
+      .map(k => {
+        const out  = k.startsWith('out:')
+        const prop = ont.objectProperties[k.slice(k.indexOf(':') + 1)]
+        return row(k, `${getDisplayName(prop, langRef.current)} ${out ? '→' : '←'}`, x => x === k)
+      })
+      .sort((a, b) => a.label.localeCompare(b.label))
+
+    setPointedId(null)
+    const { x, y } = node.renderedPosition()
+    setScopeMenu({
+      uri,
+      title: node.data('label'),
+      x: x + 28,
+      y: y - 16,
+      included: includedKeys(uri),
+      rows: [
+        row('all', '전체', () => true),
+        row('super', 'SuperClass', k => k === 'super'),
+        row('sub', 'SubClass', k => k === 'sub'),
+        row('out', 'Outbound', k => k.startsWith('out:')),
+        row('in', 'Inbound', k => k.startsWith('in:')),
+      ],
+      properties,
+    })
+  }
+
+  function toggleScope(keys) {
+    if (!scopeMenu || busyRef.current) return
+    const { uri } = scopeMenu
+    const included = includedKeys(uri)
+    const turnOn = !keys.every(k => included.has(k))
+    const added = new Set(turnOn ? keys.filter(k => !included.has(k)) : [])
+    keys.forEach(k => (turnOn ? included.add(k) : included.delete(k)))
+    scopeRef.current.set(uri, included)
+    setScopeMenu(menu => ({ ...menu, included: new Set(included) }))
+    applyScope(uri, added)
+  }
+
+  // 꺼진 항목의 연결을 걷어내고(그 너머에 딸린 노드 포함), 새로 켠 항목을 펼친다.
+  function applyScope(uri, added) {
+    const cy   = cyRef.current
+    const ont  = ontologyRef.current
+    const node = cy.getElementById(uri)
+    const scope = scopeRef.current.get(uri)
+
+    const drop = collectNeighbors(ont, uri).edges
+      .filter(e => !scopeKeys(uri, e.data).some(k => scope.has(k)))
+      .reduce((acc, e) => acc.union(cy.getElementById(e.data.id)), cy.collection())
+    const more = cy.getElementById(`more::${uri}`).union(cy.getElementById(`more_edge::${uri}`))
+
+    // 끊긴 뒤 이 노드와 이어지지 않게 되는 덩어리는 함께 사라진다.
+    const parts = cy.elements().not(drop).not(more).components()
+    let cut = cy.collection()
+    drop.connectedNodes().forEach(end => {
+      const part = parts.find(c => c.contains(end))
+      if (part && !part.contains(node)) cut = cut.union(part)
+    })
+    const leaving = drop.union(more).union(cut).union(cut.nodes().connectedEdges())
+
+    const finish = () => {
+      refreshHidden()
+      expandNode(uri, added)
+      if (!busyRef.current) {
+        applyDim()
+        updateActionNode()
+      }
+    }
+    if (leaving.empty()) { finish(); return }
+
+    const gone = new Set(leaving.map(el => el.id()))
+    gone.forEach(id => {
+      ownersRef.current.delete(id)
+      expansionsRef.current.delete(id)
+      scopeRef.current.delete(id)
+    })
+    expansionsRef.current.forEach((ids, owner) => {
+      gone.forEach(id => ids.delete(id))
+      if (!ids.size) {
+        expansionsRef.current.delete(owner)
+        cy.getElementById(owner).removeClass('expanded')
+      }
+    })
+    // 선택해 둔 노드가 사라지면 메뉴를 연 노드를 대신 선택한다.
+    if (gone.has(selectedUriRef.current)) {
+      selectedUriRef.current = uri
+      setFocus([uri])
+      onSelectClass(uri)
+    }
+
+    const gen = genRef.current
+    busyRef.current = true
+    hoveredRef.current = null
+    leaving.stop()
+    leaving.removeClass('fade').addClass('leaving')
+    leaving.animate({ style: { opacity: 0 } }, { duration: 220 * MOTION, queue: false })
+    setTimeout(() => {
+      if (genRef.current !== gen) return
+      leaving.remove()
+      busyRef.current = false
+      finish()
+    }, 220 * MOTION + 30)
+  }
+
   function collapseNode(uri) {
     const cy = cyRef.current
     if (!cy || busyRef.current || !expansionsRef.current.has(uri)) return
@@ -1073,6 +1243,8 @@ export default function GraphView({ ontology, selectedItem, onSelectClass, onSel
     else if (expansionsRef.current.has(uri)) collapseNode(uri)
     else showToastRef.current('더 펼칠 항목이 없습니다')
   }
+
+  const closeScopeMenu = useCallback(() => setScopeMenu(null), [])
 
   // 확장/접기 버튼은 선택한 노드에 마우스를 올렸을 때만 보인다.
   // 나타날 때는 바로, 사라질 때는 잠깐 기다렸다가 서서히. (노드에서 버튼으로 옮겨 갈 시간)
@@ -1391,18 +1563,22 @@ export default function GraphView({ ontology, selectedItem, onSelectClass, onSel
           </div>
         )}
 
+        {scopeMenu && (
+          <ScopeMenu menu={scopeMenu} onToggle={toggleScope} onClose={closeScopeMenu} />
+        )}
+
         <div className="graph-info" ref={legendRef}>
           {infoOpen && (
             <div className="legend-info-pop" role="dialog" aria-label="도움말">
               <div className="legend-pop-section">
                 <div className="legend-section-title">표시</div>
-                <div className="legend-pop-row"><span className="legend-chip">+N</span>숨겨진 연결 항목 수</div>
-                <div className="legend-pop-row"><span className="legend-more">+N</span>눌러서 더 보기</div>
+                <div className="legend-pop-row"><span className="legend-more">+N</span>숨겨진 연결 항목 수</div>
               </div>
               <div className="legend-pop-section">
                 <div className="legend-section-title">사용 방법</div>
                 <div className="legend-tip"><b>클릭</b>선택하고 펼치기</div>
                 <div className="legend-tip"><b>다시 클릭</b>접기</div>
+                <div className="legend-tip"><b>우클릭</b>펼칠 범위 고르기</div>
                 <div className="legend-tip"><b>빈 곳 클릭</b>선택 해제</div>
               </div>
             </div>
