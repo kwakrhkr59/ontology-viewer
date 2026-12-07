@@ -147,7 +147,7 @@ export default function App() {
       setParseError(null)
       const langs = getAvailableLangs(parsed)
       setLang(langs.has('en') ? 'en' : langs.has('ko') ? 'ko' : [...langs][0] || 'en')
-      showToast(`파싱 완료 — 클래스 ${Object.keys(parsed.classes).length}개`)
+      showToast(`파일을 불러왔습니다 (클래스 ${Object.keys(parsed.classes).length}개)`)
     } catch (err) {
       console.error('[OntologyViewer] parse error:', err)
       setParseError(err.message)
@@ -216,7 +216,7 @@ export default function App() {
       return next
     })
     setEditModal(null)
-    showToast('클래스 추가됨')
+    showToast('클래스를 추가했습니다')
   }, [showToast])
 
   const addObjectProperty = useCallback((data) => {
@@ -236,7 +236,7 @@ export default function App() {
       return next
     })
     setEditModal(null)
-    showToast('Object Property 추가됨')
+    showToast('Object Property를 추가했습니다')
   }, [showToast])
 
   const addDataProperty = useCallback((data) => {
@@ -253,7 +253,7 @@ export default function App() {
       return next
     })
     setEditModal(null)
-    showToast('Data Property 추가됨')
+    showToast('Data Property를 추가했습니다')
   }, [showToast])
 
   const deleteItem = useCallback((uri, type) => {
@@ -301,7 +301,7 @@ export default function App() {
       return next
     })
     setSelectedItem(null)
-    showToast('삭제됨')
+    showToast('삭제했습니다')
   }, [showToast])
 
   const updateClass = useCallback((uri, data) => {
@@ -321,7 +321,7 @@ export default function App() {
       return next
     })
     setEditModal(null)
-    showToast('클래스 수정됨')
+    showToast('클래스를 수정했습니다')
   }, [showToast])
 
   const updateObjectProperty = useCallback((uri, data) => {
@@ -350,7 +350,7 @@ export default function App() {
       return next
     })
     setEditModal(null)
-    showToast('Object Property 수정됨')
+    showToast('Object Property를 수정했습니다')
   }, [showToast])
 
   const updateDataProperty = useCallback((uri, data) => {
@@ -371,7 +371,7 @@ export default function App() {
       return next
     })
     setEditModal(null)
-    showToast('Data Property 수정됨')
+    showToast('Data Property를 수정했습니다')
   }, [showToast])
 
   const handleAdd = useCallback((type) => {
@@ -408,7 +408,7 @@ export default function App() {
       : 'ontology_edited.ttl'
     a.click()
     URL.revokeObjectURL(url)
-    showToast('TTL 내보내기 완료')
+    showToast('TTL 파일로 내보냈습니다')
   }, [ontology, fileName, showToast])
 
   const availableLangs = useMemo(
