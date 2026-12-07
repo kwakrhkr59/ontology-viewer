@@ -192,6 +192,9 @@ export default function App() {
   // ── Selection ─────────────────────────────────────────────
   const handleSelectClass    = useCallback((uri) => setSelectedItem({ type: 'class', uri }), [])
   const handleSelectProperty = useCallback((uri, type) => setSelectedItem({ type, uri }), [])
+  // 그래프 안에서 고른 항목: 상세 패널만 갱신하고 그래프는 다시 그리지 않는다 (확장 상태 유지)
+  const handleGraphSelectClass    = useCallback((uri) => setSelectedItem({ type: 'class', uri, fromGraph: true }), [])
+  const handleGraphSelectProperty = useCallback((uri, type) => setSelectedItem({ type, uri, fromGraph: true }), [])
 
   // ── Mutations ─────────────────────────────────────────────
   const addClass = useCallback((data) => {
@@ -511,8 +514,8 @@ export default function App() {
         <GraphView
           ontology={ontology}
           selectedItem={selectedItem}
-          onSelectClass={handleSelectClass}
-          onSelectProperty={handleSelectProperty}
+          onSelectClass={handleGraphSelectClass}
+          onSelectProperty={handleGraphSelectProperty}
           showToast={showToast}
           lang={lang}
         />
