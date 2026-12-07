@@ -42,6 +42,18 @@ const LAYOUT_INFO = {
   grid:         { label: '격자',   desc: '바둑판 모양으로 정렬' },
 }
 
+// 이름 표시 방식. EN / KO 는 데이터에 해당 언어 라벨이 없어도 항상 노출한다.
+// (라벨이 없으면 getDisplayName 이 무태그 라벨 → URI 순으로 폴백)
+const LANG_INFO = {
+  en: { label: '영문', desc: '클래스/속성 이름 그대로' },
+  ko: { label: '한글', desc: '한글 라벨로 표시' },
+}
+const langInfo = code => LANG_INFO[code] ?? { label: code.toUpperCase(), desc: `${code.toUpperCase()} 라벨로 표시` }
+function sortedLangCodes(langs) {
+  const rank = c => (c === 'en' ? 0 : c === 'ko' ? 1 : 2)
+  return [...new Set(['en', 'ko', ...langs])].sort((a, b) => rank(a) - rank(b) || a.localeCompare(b))
+}
+
 // 16px 선 아이콘
 const ICON_PATHS = {
   fit:     'M2 6V3a1 1 0 0 1 1-1h3 M10 2h3a1 1 0 0 1 1 1v3 M14 10v3a1 1 0 0 1-1 1h-3 M6 14H3a1 1 0 0 1-1-1v-3',
@@ -51,6 +63,7 @@ const ICON_PATHS = {
   palette: 'M8 2a6 6 0 1 0 0 12c1 0 1.5-.7 1.2-1.5-.3-.8.2-1.5 1-1.5H12a2 2 0 0 0 2-2A6 6 0 0 0 8 2z M5.5 7.5h.01 M8 5.5h.01 M10.5 7.5h.01',
   graph:   'M4 4a1.5 1.5 0 1 0 0-.01 M12 4a1.5 1.5 0 1 0 0-.01 M8 12a1.5 1.5 0 1 0 0-.01 M5.3 4.8l1.9 5.9 M10.7 4.8L8.8 10.7 M5.5 4h5',
   check:   'M3.5 8.5l3 3 6-7',
+  text:    'M3 4.5V3h10v1.5 M8 3v10 M6 13h4',
   info:    'M8 6.5v7 M8 2.8h.01',
   chevron: 'M10 3.5L5.5 8l4.5 4.5',
 }
@@ -227,7 +240,7 @@ function buildColorMap(ont, mode) {
   return { map, roots }
 }
 
-export default function GraphView({ ontology, selectedItem, onSelectClass, onSelectProperty, showToast, lang }) {
+export default function GraphView({ ontology, selectedItem, onSelectClass, onSelectProperty, onClearSelection, onReset, detailVisible, showToast, lang, onLangChange, availableLangs }) {
   const containerRef        = useRef(null)
   const cyRef               = useRef(null)
   const layoutIdx           = useRef(0)
@@ -236,6 +249,8 @@ export default function GraphView({ ontology, selectedItem, onSelectClass, onSel
   const currentView         = useRef(null)
   const onSelectPropertyRef = useRef(onSelectProperty)
   const showToastRef        = useRef(showToast)
+  const detailVisibleRef    = useRef(detailVisible)
+  const onClearSelectionRef = useRef(onClearSelection)
   const selectedUriRef      = useRef(null)   // 확장/접기 버튼을 붙일 노드
   const ownersRef           = useRef(new Map())      // 요소 id -> 그 요소를 필요로 하는 확장 노드 uri 집합
   const expansionsRef       = useRef(new Map())      // 확장된 노드 uri -> 그 확장이 필요로 하는 요소 id 집합
@@ -253,11 +268,14 @@ export default function GraphView({ ontology, selectedItem, onSelectClass, onSel
   const toolbarRef                                      = useRef(null)
   const legendRef                                       = useRef(null)
   const [actionNode, setActionNode]                     = useState(null)
+  const [hasGraph, setHasGraph]                         = useState(false)
 
   useEffect(() => { ontologyRef.current = ontology }, [ontology])
   useEffect(() => { langRef.current = lang }, [lang])
   useEffect(() => { onSelectPropertyRef.current = onSelectProperty }, [onSelectProperty])
   useEffect(() => { showToastRef.current = showToast }, [showToast])
+  useEffect(() => { detailVisibleRef.current = detailVisible }, [detailVisible])
+  useEffect(() => { onClearSelectionRef.current = onClearSelection }, [onClearSelection])
 
   const { map: colorMap } = useMemo(
     () => buildColorMap(ontology, colorMode),
@@ -356,14 +374,20 @@ export default function GraphView({ ontology, selectedItem, onSelectClass, onSel
       }
       selectedUriRef.current = id
       onSelectClass(id)
-      const node = cy.getElementById(id)
-      if (node.data('hidden') > 0 || node.data('hiddenEdges') > 0) expandNode(id)
+      const expandIfAny = () => {
+        const node = cy.getElementById(id)
+        if (node.data('hidden') > 0 || node.data('hiddenEdges') > 0) expandNode(id)
+        else keepInView(cy, node)
+      }
+      if (detailVisibleRef.current) expandIfAny()
+      else afterResize(cy, expandIfAny)
     })
 
     // 빈 곳 클릭: 그래프의 선택/강조 해제
     cy.on('tap', e => {
       if (e.target !== cy) return
       pendingExpandRef.current = null
+      onClearSelectionRef.current?.()
       if (!selectedUriRef.current) return
       selectedUriRef.current = null
       cy.nodes().removeClass('focus')
@@ -396,7 +420,7 @@ export default function GraphView({ ontology, selectedItem, onSelectClass, onSel
       }
     })
 
-    const ro = new ResizeObserver(() => { cy.resize(); cy.fit(undefined, 40) })
+    const ro = new ResizeObserver(() => resizeKeepingCenter(cy))
     ro.observe(containerRef.current)
 
     return () => {
@@ -425,6 +449,9 @@ export default function GraphView({ ontology, selectedItem, onSelectClass, onSel
     const cy  = cyRef.current
     const ont = ontologyRef.current
     if (!cy || !ont || !selectedItem) return
+
+    // 상세 패널이 열리며 줄어든 크기를 기준으로 배치한다.
+    if (!selectedItem.fromGraph) cy.resize()
 
     // 그래프 안에서 고른 항목은 그래프를 유지한 채 강조/버튼 위치만 바꾼다.
     if (selectedItem.fromGraph) {
@@ -457,8 +484,8 @@ export default function GraphView({ ontology, selectedItem, onSelectClass, onSel
     }
   }, [selectedItem])
 
-  // ── ontology 교체 시 초기화 ────────────────────────────────
-  useEffect(() => {
+  // 그래프에 띄운 것을 모두 걷어낸다.
+  function clearGraph() {
     genRef.current++
     busyRef.current = false
     hoveredRef.current = null
@@ -471,7 +498,37 @@ export default function GraphView({ ontology, selectedItem, onSelectClass, onSel
     pendingExpandRef.current = null
     setActionNode(null)
     setAwaitingFullGraphConfirm(false)
-  }, [ontology])
+    setHasGraph(false)
+  }
+
+  useEffect(() => { clearGraph() }, [ontology]) // eslint-disable-line react-hooks/exhaustive-deps
+
+  // ── 크기 변화 대응 ─────────────────────────────────────────
+  function resizeKeepingCenter(cy) {
+    if (cy.destroyed()) return
+    const w = cy.width(), h = cy.height()
+    cy.resize()
+    if (w && h) cy.panBy({ x: (cy.width() - w) / 2, y: (cy.height() - h) / 2 })
+  }
+
+  // 상세 패널이 열려 그래프가 좁아진 다음에 실행
+  function afterResize(cy, fn) {
+    requestAnimationFrame(() => requestAnimationFrame(() => {
+      if (cy.destroyed()) return
+      resizeKeepingCenter(cy)
+      fn()
+    }))
+  }
+
+  // 클릭한 노드가 패널에 가려졌으면 화면 안으로 옮긴다
+  function keepInView(cy, node) {
+    if (node.empty()) return
+    const { x, y } = node.renderedPosition()
+    const pad = 60
+    if (x < pad || y < pad || x > cy.width() - pad || y > cy.height() - pad) {
+      cy.animate({ center: { eles: node } }, { duration: 350 * MOTION, easing: 'ease-in-out-cubic' })
+    }
+  }
 
   // ── 노드 데이터 생성 ──────────────────────────────────────
   function makeNodeData(u, ont) {
@@ -608,6 +665,7 @@ export default function GraphView({ ontology, selectedItem, onSelectClass, onSel
     pendingExpandRef.current = null
 
     cy.add(elements)
+    setHasGraph(true)
     cy.elements().forEach(el => ownersRef.current.set(el.id(), new Set([BASE_OWNER])))
     refreshHidden()
     runLayout(cy)
@@ -1032,16 +1090,9 @@ export default function GraphView({ ontology, selectedItem, onSelectClass, onSel
   }
 
   const handleResetView = () => {
-    const cy  = cyRef.current
-    const ont = ontologyRef.current
-    const view = currentView.current
-    if (!cy || !ont || !view) return
-    if (view.type === 'class') buildClassGraph(cy, ont, view.uri)
-    else if (view.type === 'prop') buildPropGraph(cy, ont, view.uri, view.propType)
-    else buildFullGraph(cy, ont)
-    selectedUriRef.current = view.type === 'class' ? view.uri : null
-    updateActionNode()
-    applyDim()
+    cyRef.current?.stop()
+    clearGraph()
+    onReset()
   }
 
   function runLayout(cy, name) {
@@ -1094,36 +1145,6 @@ export default function GraphView({ ontology, selectedItem, onSelectClass, onSel
 
   return (
     <div className="graph-area">
-      <div ref={containerRef} className="cy-container" />
-
-      {!selectedItem && (
-        <div className="graph-placeholder">
-          <div className="graph-placeholder-icon">
-            <svg width="52" height="52" viewBox="0 0 52 52" fill="none">
-              <circle cx="26" cy="10" r="5"  stroke="currentColor" strokeWidth="1.5" opacity=".3"/>
-              <circle cx="9"  cy="38" r="5"  stroke="currentColor" strokeWidth="1.5" opacity=".3"/>
-              <circle cx="43" cy="38" r="5"  stroke="currentColor" strokeWidth="1.5" opacity=".3"/>
-              <circle cx="26" cy="26" r="3.5" stroke="currentColor" strokeWidth="1.5" opacity=".18"/>
-              <line x1="26" y1="15" x2="26"  y2="22.5" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" opacity=".25"/>
-              <line x1="23"  y1="29" x2="13"  y2="34"  stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" opacity=".25"/>
-              <line x1="29"  y1="29" x2="39"  y2="34"  stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" opacity=".25"/>
-            </svg>
-          </div>
-          <p>클래스를 선택하면 관계 그래프가 표시됩니다</p>
-        </div>
-      )}
-
-      {actionNode && (
-        <div className="node-actions" key={actionNode.uri} style={{ left: actionNode.x, top: actionNode.y }}>
-          {actionNode.canExpand && (
-            <button className="node-action-btn" title="펼치기" onClick={() => expandNode(actionNode.uri)}>＋</button>
-          )}
-          {actionNode.expanded && (
-            <button className="node-action-btn node-action-btn--collapse" title="접기" onClick={() => collapseNode(actionNode.uri)}>－</button>
-          )}
-        </div>
-      )}
-
       <div className="graph-toolbar" ref={toolbarRef}>
         <div className="gt-group">
           <button className="gt-row" onClick={handleFit} disabled={!ontology}
@@ -1135,7 +1156,7 @@ export default function GraphView({ ontology, selectedItem, onSelectClass, onSel
             <Icon name="relayout" /><span className="gt-row-label">다시 정렬</span>
           </button>
           <button className="gt-row" onClick={handleResetView} disabled={!ontology}
-                  title="처음 상태로 되돌리기">
+                  title="그래프를 비우고 선택을 해제">
             <Icon name="reset" /><span className="gt-row-label">초기화</span>
           </button>
         </div>
@@ -1190,6 +1211,31 @@ export default function GraphView({ ontology, selectedItem, onSelectClass, onSel
               </div>
             )}
           </div>
+
+          <div className="gt-menu-wrap">
+            <button className={`gt-row${openMenu === 'lang' ? ' gt-row--active' : ''}`}
+                    aria-expanded={openMenu === 'lang'} disabled={!ontology}
+                    title="목록, 상세, 그래프에 보이는 이름을 고릅니다"
+                    onClick={() => setOpenMenu(m => (m === 'lang' ? null : 'lang'))}>
+              <Icon name="text" /><span className="gt-row-label">이름 표시</span>
+              <span className="gt-value">{langInfo(lang).label}</span>
+            </button>
+            {openMenu === 'lang' && (
+              <div className="gt-menu" role="menu">
+                {sortedLangCodes(availableLangs || []).map(code => (
+                  <button key={code} role="menuitemradio" aria-checked={code === lang}
+                          className={`gt-option${code === lang ? ' gt-option--on' : ''}`}
+                          onClick={() => { setOpenMenu(null); onLangChange(code) }}>
+                    <span className="gt-option-check">{code === lang && <Icon name="check" size={14} />}</span>
+                    <span className="gt-option-text">
+                      <span className="gt-option-title">{langInfo(code).label}</span>
+                      <span className="gt-option-desc">{langInfo(code).desc}</span>
+                    </span>
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
         </div>
 
         <div className="gt-group">
@@ -1202,33 +1248,65 @@ export default function GraphView({ ontology, selectedItem, onSelectClass, onSel
         </div>
       </div>
 
-      <div className="graph-info" ref={legendRef}>
-        {infoOpen && (
-          <div className="legend-info-pop" role="dialog" aria-label="도움말">
-            <div className="legend-pop-section">
-              <div className="legend-section-title">표시</div>
-              <div className="legend-pop-row"><span className="legend-chip">+N</span>숨겨진 연결 항목 수</div>
-              <div className="legend-pop-row"><span className="legend-more">+N 더보기</span>클릭하면 더 보기</div>
+      <div className="graph-stage">
+        <div ref={containerRef} className="cy-container" />
+
+        {!hasGraph && (
+          <div className="graph-placeholder">
+            <div className="graph-placeholder-icon">
+              <svg width="52" height="52" viewBox="0 0 52 52" fill="none">
+                <circle cx="26" cy="10" r="5"  stroke="currentColor" strokeWidth="1.5" opacity=".3"/>
+                <circle cx="9"  cy="38" r="5"  stroke="currentColor" strokeWidth="1.5" opacity=".3"/>
+                <circle cx="43" cy="38" r="5"  stroke="currentColor" strokeWidth="1.5" opacity=".3"/>
+                <circle cx="26" cy="26" r="3.5" stroke="currentColor" strokeWidth="1.5" opacity=".18"/>
+                <line x1="26" y1="15" x2="26"  y2="22.5" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" opacity=".25"/>
+                <line x1="23"  y1="29" x2="13"  y2="34"  stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" opacity=".25"/>
+                <line x1="29"  y1="29" x2="39"  y2="34"  stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" opacity=".25"/>
+              </svg>
             </div>
-            <div className="legend-pop-section">
-              <div className="legend-section-title">사용 방법</div>
-              <div className="legend-tip"><b>클릭</b>선택하고 펼치기</div>
-              <div className="legend-tip"><b>다시 클릭</b>접기</div>
-              <div className="legend-tip"><b>빈 곳 클릭</b>선택 해제</div>
-            </div>
+            <p>클래스를 선택하면 관계 그래프가 표시됩니다</p>
           </div>
         )}
-        <button className={`legend-info-btn${infoOpen ? ' is-on' : ''}`} aria-expanded={infoOpen}
-                title="도움말" aria-label="도움말" onClick={() => setInfoOpen(v => !v)}>
-          <Icon name="info" size={14} />
-        </button>
-      </div>
 
-      <div className="graph-legend">
-        <div className="legend-item"><span className="legend-dot legend-dot--focus" />선택한 클래스</div>
-        <div className="legend-item"><span className="legend-dot legend-dot--linked" />연결된 클래스</div>
-        <div className="legend-item"><span className="legend-line" />Object Property</div>
-        <div className="legend-item"><span className="legend-dashed" />SubClassOf</div>
+        {actionNode && (
+          <div className="node-actions" key={actionNode.uri} style={{ left: actionNode.x, top: actionNode.y }}>
+            {actionNode.canExpand && (
+              <button className="node-action-btn" title="펼치기" onClick={() => expandNode(actionNode.uri)}>＋</button>
+            )}
+            {actionNode.expanded && (
+              <button className="node-action-btn node-action-btn--collapse" title="접기" onClick={() => collapseNode(actionNode.uri)}>－</button>
+            )}
+          </div>
+        )}
+
+        <div className="graph-info" ref={legendRef}>
+          {infoOpen && (
+            <div className="legend-info-pop" role="dialog" aria-label="도움말">
+              <div className="legend-pop-section">
+                <div className="legend-section-title">표시</div>
+                <div className="legend-pop-row"><span className="legend-chip">+N</span>숨겨진 연결 항목 수</div>
+                <div className="legend-pop-row"><span className="legend-more">+N 더보기</span>클릭하면 더 보기</div>
+              </div>
+              <div className="legend-pop-section">
+                <div className="legend-section-title">사용 방법</div>
+                <div className="legend-tip"><b>클릭</b>선택하고 펼치기</div>
+                <div className="legend-tip"><b>다시 클릭</b>접기</div>
+                <div className="legend-tip"><b>빈 곳 클릭</b>선택 해제</div>
+              </div>
+            </div>
+          )}
+          <button className={`legend-info-btn${infoOpen ? ' is-on' : ''}`} aria-expanded={infoOpen}
+                  title="도움말" aria-label="도움말" onClick={() => setInfoOpen(v => !v)}>
+            <Icon name="info" size={14} />
+          </button>
+        </div>
+
+        <div className="graph-legend">
+          <div className="legend-item"><span className="legend-dot legend-dot--focus" />선택한 Class</div>
+          <div className="legend-item"><span className="legend-dot legend-dot--linked" />연결된 Class</div>
+          <div className="legend-item"><span className="legend-line" />Object Property</div>
+          <div className="legend-item"><span className="legend-dashed" />SubClassOf</div>
+        </div>
       </div>
     </div>
   )

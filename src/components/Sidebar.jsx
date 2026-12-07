@@ -22,6 +22,8 @@ function getAncestorPath(cls, classes, lang) {
   return path
 }
 
+const INDENT = 18
+
 function ClassTreeNode({ cls, classes, depth, selectedUri, onSelect, expanded, onToggle, lang }) {
   if (depth > 30) return null
 
@@ -40,7 +42,7 @@ function ClassTreeNode({ cls, classes, depth, selectedUri, onSelect, expanded, o
       <div
         ref={itemRef}
         className={`list-item${isSelected ? ' selected' : ''}`}
-        style={{ paddingLeft: `${4 + depth * 4}px` }}
+        style={{ paddingLeft: 8 + depth * INDENT }}
         onClick={() => onSelect(cls.uri)}
         onKeyDown={e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); onSelect(cls.uri) } }}
         tabIndex={0}
@@ -55,7 +57,11 @@ function ClassTreeNode({ cls, classes, depth, selectedUri, onSelect, expanded, o
             onKeyDown={e => { if (e.key === 'Enter' || e.key === ' ') { e.stopPropagation(); e.preventDefault(); onToggle(cls.uri) } }}
             tabIndex={-1}
           >
-            {isExpanded ? '▾' : '▸'}
+            <svg className={isExpanded ? 'tree-chevron tree-chevron--open' : 'tree-chevron'} width="12" height="12"
+                 viewBox="0 0 12 12" fill="none" stroke="currentColor" strokeWidth="1.6"
+                 strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+              <path d="M4.5 2.5L8 6l-3.5 3.5" />
+            </svg>
           </span>
         ) : (
           <span className="tree-toggle-placeholder" />
@@ -66,7 +72,7 @@ function ClassTreeNode({ cls, classes, depth, selectedUri, onSelect, expanded, o
       </div>
 
       {isExpanded && hasChildren && (
-        <div className="tree-children">
+        <div className="tree-children" style={{ '--guide-x': `${18 + depth * INDENT}px` }}>
           {childUris
             .map(uri => classes[uri])
             .sort((a, b) => getDisplayName(a, lang).localeCompare(getDisplayName(b, lang)))
@@ -87,6 +93,14 @@ function ClassTreeNode({ cls, classes, depth, selectedUri, onSelect, expanded, o
       )}
     </div>
   )
+}
+
+const TAB_DATA = { classes: 'classes', objProps: 'objectProperties', dataProps: 'dataProperties' }
+
+const ADD_LABELS = {
+  class:          'Class 추가',
+  objectProperty: 'Object Property 추가',
+  dataProperty:   'Data Property 추가',
 }
 
 export default function Sidebar({ ontology, selectedItem, onSelectClass, onSelectProperty, lang, onAdd }) {
@@ -189,19 +203,19 @@ export default function Sidebar({ ontology, selectedItem, onSelectClass, onSelec
               onClick={() => handleTabClick(tab.id)}
             >
               {tab.label}
+              {ontology && <span className="sidebar-tab-count">{Object.keys(ontology[TAB_DATA[tab.id]]).length}</span>}
             </div>
           ))}
         </div>
-        <button
-          className="sidebar-add-btn"
-          onClick={ontology ? () => onAdd(activeTabDef.addType) : undefined}
-          title={ontology ? `새 ${activeTabDef.label} 추가` : undefined}
-          style={!ontology ? { opacity: 0, pointerEvents: 'none' } : undefined}
-        >+</button>
       </div>
 
       <div className="sidebar-search">
-        <input value={query} onChange={e => setQuery(e.target.value)} placeholder="이름 또는 URI 검색" />
+        <svg className="sidebar-search-icon" width="14" height="14" viewBox="0 0 16 16" fill="none"
+             stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" aria-hidden="true">
+          <circle cx="7" cy="7" r="4.5" />
+          <path d="M10.5 10.5L14 14" />
+        </svg>
+        <input value={query} onChange={e => setQuery(e.target.value)} placeholder="이름 또는 URI 검색" aria-label="검색" />
       </div>
 
       <div className="sidebar-list">
@@ -227,7 +241,7 @@ export default function Sidebar({ ontology, selectedItem, onSelectClass, onSelec
                   <div
                     key={cls.uri}
                     className={`list-item${selectedUri === cls.uri ? ' selected' : ''}`}
-                    style={{ paddingLeft: 6, alignItems: 'flex-start', paddingTop: 5, paddingBottom: 5 }}
+                    style={{ alignItems: 'flex-start' }}
                     onClick={() => onSelectClass(cls.uri)}
                     title={cls.uri}
                   >
@@ -301,6 +315,13 @@ export default function Sidebar({ ontology, selectedItem, onSelectClass, onSelec
 
         <div style={{ height: 8 }} />
       </div>
+
+      {ontology && (
+        <button className="sidebar-add" onClick={() => onAdd(activeTabDef.addType)}>
+          <span aria-hidden="true">+</span>
+          {ADD_LABELS[activeTabDef.addType]}
+        </button>
+      )}
     </div>
   )
 }

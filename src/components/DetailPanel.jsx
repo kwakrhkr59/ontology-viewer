@@ -5,89 +5,73 @@ function copyToClipboard(text, showToast) {
   navigator.clipboard.writeText(text).then(() => showToast('URI를 복사했습니다'))
 }
 
-function UriRow({ uri, showToast }) {
+function Section({ title, count, children }) {
   return (
-    <div className="detail-uri">
-      <span className="detail-uri-text">{uri}</span>
-      <button className="copy-btn" onClick={() => copyToClipboard(uri, showToast)} title="URI 복사">
-        ⧉
-      </button>
-    </div>
-  )
-}
-
-function Section({ title, children }) {
-  return (
-    <div className="detail-section">
-      <div className="detail-section-title">{title}</div>
+    <section className="detail-section">
+      <h3 className="detail-section-title">
+        {title}
+        {count != null && <span className="detail-count">{count}</span>}
+      </h3>
       {children}
-    </div>
+    </section>
   )
 }
 
-function ClassChip({ uri, ontology, onSelectClass, lang }) {
+// 클래스는 그래프의 노드처럼 동그라미를 붙인 링크, 데이터 타입 등은 고정폭 글자
+function Target({ uri, ontology, onSelectClass, lang }) {
   const cls = ontology.classes[uri]
-  const label = cls ? getDisplayName(cls, lang) : localName(uri)
+  if (!cls) return <span className="detail-datatype" title={uri}>{shorten(uri, ontology.prefixes)}</span>
   return (
-    <span className="chip chip-class" onClick={() => onSelectClass(uri)} title={uri}>
-      {label}
-    </span>
+    <button className="detail-class" onClick={() => onSelectClass(uri)} title={uri}>
+      {getDisplayName(cls, lang) || localName(uri)}
+    </button>
   )
 }
 
-function ObjPropCard({ uri, ontology, direction, onSelectProperty, onSelectClass, prefixes, lang }) {
-  const prop = ontology.objectProperties[uri]
-  if (!prop) return null
-  const label = getDisplayName(prop, lang)
-  const relatedUris = direction === 'out' ? prop.ranges : prop.domains
-
+function TargetList({ uris, ...rest }) {
+  if (!uris.length) return <span className="detail-none">지정 안 됨</span>
   return (
-    <div className="prop-card">
-      <div className="prop-card-name" onClick={() => onSelectProperty(uri, 'objectProperty')}>
-        {label}
-      </div>
-      {getComments(prop, lang)[0] && (
-        <div className="prop-card-comment">{getComments(prop, lang)[0]}</div>
-      )}
-      <div className="prop-card-meta">
-        <span className="tag tag-obj">Object</span>
-        {relatedUris.map(r => (
-          <span
-            key={r}
-            className="tag tag-range"
-            style={{ cursor: ontology.classes[r] ? 'pointer' : 'default' }}
-            onClick={() => ontology.classes[r] && onSelectClass(r)}
-            title={r}
-          >
-            {direction === 'in' ? '← ' : ''}{shorten(r, prefixes)}
-          </span>
-        ))}
-        {prop.characteristics.map(c => (
-          <span key={c} className="tag tag-char">{c}</span>
-        ))}
-      </div>
-    </div>
+    <ul className="detail-list">
+      {uris.map(u => <li key={u}><Target uri={u} {...rest} /></li>)}
+    </ul>
   )
 }
 
-function DataPropCard({ uri, ontology, onSelectProperty, prefixes, lang }) {
-  const prop = ontology.dataProperties[uri]
-  if (!prop) return null
-  const label = getDisplayName(prop, lang)
+// 속성 관계표. 항상 왼쪽에서 오른쪽(Domain → Range)으로 읽는다.
+//   나가는 관계: Property → Range / 들어오는 관계: Domain → Property
+function PropTable({ uris, map, type, direction, ontology, onSelectProperty, onSelectClass, lang }) {
+  const incoming = direction === 'in'
+  const links = { ontology, onSelectClass, lang }
   return (
-    <div className="prop-card">
-      <div className="prop-card-name" onClick={() => onSelectProperty(uri, 'dataProperty')}>
-        {label}
+    <div className="rel">
+      <div className="rel-row rel-head">
+        <span>{incoming ? 'Domain' : 'Property'}</span>
+        <span />
+        <span>{incoming ? 'Property' : 'Range'}</span>
       </div>
-      {getComments(prop, lang)[0] && (
-        <div className="prop-card-comment">{getComments(prop, lang)[0]}</div>
-      )}
-      <div className="prop-card-meta">
-        <span className="tag tag-data">DataProp</span>
-        {prop.ranges.map(r => (
-          <span key={r} className="tag tag-range" title={r}>{shorten(r, prefixes)}</span>
-        ))}
-      </div>
+      {uris.map(uri => {
+        const prop = map[uri]
+        if (!prop) return null
+        const comment = getComments(prop, lang)[0]
+        const name = (
+          <div>
+            <button className={`detail-prop detail-prop--${type === 'objectProperty' ? 'obj' : 'data'}`}
+                    onClick={() => onSelectProperty(uri, type)} title={uri}>
+              {getDisplayName(prop, lang)}
+            </button>
+          </div>
+        )
+        const classes = <div><TargetList uris={incoming ? prop.domains : prop.ranges} {...links} /></div>
+        return (
+          <div className="rel-row" key={uri}>
+            {incoming ? classes : name}
+            <span className="rel-arrow" aria-hidden="true">→</span>
+            {incoming ? name : classes}
+            {prop.characteristics?.length > 0 && <div className="rel-note">{prop.characteristics.join(', ')}</div>}
+            {comment && <div className="rel-note">{comment}</div>}
+          </div>
+        )
+      })}
     </div>
   )
 }
@@ -99,223 +83,146 @@ function DeleteButton({ onDelete }) {
     return (
       <div className="delete-confirm">
         <span className="delete-confirm-msg">삭제할까요?</span>
-        <button className="btn btn-ghost btn-sm" onClick={() => setConfirm(false)}>취소</button>
-        <button className="btn btn-danger btn-sm" onClick={onDelete}>삭제</button>
+        <button className="text-btn" onClick={() => setConfirm(false)}>취소</button>
+        <button className="text-btn text-btn--danger" onClick={onDelete}>삭제</button>
       </div>
     )
   }
 
+  return <button className="text-btn text-btn--danger" onClick={() => setConfirm(true)}>삭제</button>
+}
+
+function Header({ type, kind, label, uri, showToast, onEdit, onDelete, onClose }) {
   return (
-    <button className="btn btn-danger-ghost btn-sm" onClick={() => setConfirm(true)} title="삭제">
-      삭제
-    </button>
+    <header className="detail-header">
+      <div className="detail-topline">
+        <span className={`detail-kind detail-kind--${type}`}>{kind}</span>
+        <div className="detail-actions">
+          <button className="text-btn text-btn--edit" onClick={onEdit}>편집</button>
+          <DeleteButton key={uri} onDelete={onDelete} />
+          <button className="icon-btn" onClick={onClose} title="닫기" aria-label="닫기">✕</button>
+        </div>
+      </div>
+      <h2>{label}</h2>
+      <div className="detail-uri">
+        <span className="detail-uri-text">{uri}</span>
+        <button className="copy-btn" onClick={() => copyToClipboard(uri, showToast)} title="URI 복사">⧉</button>
+      </div>
+    </header>
   )
 }
 
-export default function DetailPanel({ ontology, selectedItem, onSelectClass, onSelectProperty, showToast, lang, onDelete, onEdit }) {
-  if (!ontology || !selectedItem) {
-    return (
-      <div className="detail-panel">
-        <div className="detail-placeholder">
-          <div className="detail-placeholder-icon">
-            <svg width="40" height="40" viewBox="0 0 40 40" fill="none">
-              <circle cx="20" cy="10" r="4" stroke="currentColor" strokeWidth="1.5" opacity=".4"/>
-              <circle cx="8"  cy="30" r="4" stroke="currentColor" strokeWidth="1.5" opacity=".4"/>
-              <circle cx="32" cy="30" r="4" stroke="currentColor" strokeWidth="1.5" opacity=".4"/>
-              <circle cx="20" cy="21" r="3" stroke="currentColor" strokeWidth="1.5" opacity=".25"/>
-              <line x1="20" y1="14" x2="20" y2="18" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" opacity=".3"/>
-              <line x1="17.5" y1="23.5" x2="11" y2="27" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" opacity=".3"/>
-              <line x1="22.5" y1="23.5" x2="29" y2="27" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" opacity=".3"/>
-            </svg>
-          </div>
-          <p>왼쪽에서 클래스나<br />속성을 선택하세요</p>
-        </div>
-      </div>
-    )
-  }
+export default function DetailPanel({ ontology, selectedItem, onSelectClass, onSelectProperty, showToast, lang, onDelete, onEdit, onClose }) {
+  if (!ontology || !selectedItem) return null
 
   const { type, uri } = selectedItem
-  const pfx = ontology.prefixes
+  const links = { ontology, onSelectClass, lang }
 
   if (type === 'class') {
     const cls = ontology.classes[uri]
     if (!cls) return null
-    const label = getDisplayName(cls, lang)
-    const clsComments = getComments(cls, lang)
+    const comments = getComments(cls, lang)
+    const table = (uris, map, propType, direction) => (
+      <PropTable uris={uris} map={map} type={propType} direction={direction}
+                 onSelectProperty={onSelectProperty} {...links} />
+    )
+
     return (
       <div className="detail-panel">
         <div className="detail-content">
-          <div className="detail-header">
-            <div className="detail-header-main">
-              <h2>{label}</h2>
-              <UriRow uri={uri} showToast={showToast} />
-            </div>
-            <div style={{ display: 'flex', gap: 6, flexShrink: 0 }}>
-              <button className="btn btn-ghost btn-sm" onClick={() => onEdit('class', uri)}>편집</button>
-              <DeleteButton key={uri} onDelete={() => onDelete(uri, 'class')} />
-            </div>
-          </div>
+          <Header type="class" kind="Class" label={getDisplayName(cls, lang)} uri={uri} showToast={showToast}
+                  onEdit={() => onEdit('class', uri)} onDelete={() => onDelete(uri, 'class')} onClose={onClose} />
 
-          {clsComments.length > 0 && (
+          {comments.length > 0 && (
             <Section title="설명">
-              {clsComments.map((c, i) => (
-                <p key={i} className="detail-comment">{c}</p>
-              ))}
+              {comments.map((c, i) => <p key={i} className="detail-comment">{c}</p>)}
             </Section>
           )}
 
           {cls.superClasses.length > 0 && (
-            <Section title="상위 클래스 (SuperClass)">
-              <div className="chip-list">
-                {cls.superClasses.map(u => (
-                  <ClassChip key={u} uri={u} ontology={ontology} onSelectClass={onSelectClass} lang={lang} />
-                ))}
-              </div>
+            <Section title="SuperClass">
+              <TargetList uris={cls.superClasses} {...links} />
             </Section>
           )}
 
           {cls.subClasses.length > 0 && (
-            <Section title={`하위 클래스 (SubClass) · ${cls.subClasses.length}개`}>
-              <div className="chip-list">
-                {cls.subClasses.map(u => (
-                  <ClassChip key={u} uri={u} ontology={ontology} onSelectClass={onSelectClass} lang={lang} />
-                ))}
-              </div>
+            <Section title="SubClass" count={cls.subClasses.length}>
+              <TargetList uris={cls.subClasses} {...links} />
             </Section>
           )}
 
           {cls.outObjProps.length > 0 && (
-            <Section title={`아웃바운드 Object Properties · ${cls.outObjProps.length}개`}>
-              {cls.outObjProps.map(u => (
-                <ObjPropCard
-                  key={u}
-                  uri={u}
-                  direction="out"
-                  ontology={ontology}
-                  onSelectProperty={onSelectProperty}
-                  onSelectClass={onSelectClass}
-                  prefixes={pfx}
-                  lang={lang}
-                />
-              ))}
+            <Section title="Object Properties (Outbound)" count={cls.outObjProps.length}>
+              {table(cls.outObjProps, ontology.objectProperties, 'objectProperty', 'out')}
             </Section>
           )}
 
           {cls.inObjProps.length > 0 && (
-            <Section title={`인바운드 Object Properties · ${cls.inObjProps.length}개`}>
-              {cls.inObjProps.map(u => (
-                <ObjPropCard
-                  key={u}
-                  uri={u}
-                  direction="in"
-                  ontology={ontology}
-                  onSelectProperty={onSelectProperty}
-                  onSelectClass={onSelectClass}
-                  prefixes={pfx}
-                  lang={lang}
-                />
-              ))}
+            <Section title="Object Properties (Inbound)" count={cls.inObjProps.length}>
+              {table(cls.inObjProps, ontology.objectProperties, 'objectProperty', 'in')}
             </Section>
           )}
 
           {cls.dataProps.length > 0 && (
-            <Section title={`Data Properties · ${cls.dataProps.length}개`}>
-              {cls.dataProps.map(u => (
-                <DataPropCard
-                  key={u}
-                  uri={u}
-                  ontology={ontology}
-                  onSelectProperty={onSelectProperty}
-                  prefixes={pfx}
-                  lang={lang}
-                />
-              ))}
+            <Section title="Data Properties" count={cls.dataProps.length}>
+              {table(cls.dataProps, ontology.dataProperties, 'dataProperty', 'out')}
             </Section>
           )}
 
           {!cls.superClasses.length && !cls.subClasses.length &&
            !cls.outObjProps.length && !cls.inObjProps.length && !cls.dataProps.length && (
-            <p className="detail-comment">연결된 관계나 속성이 없습니다.</p>
+            <Section title="관계">
+              <p className="detail-comment">연결된 관계나 속성이 없습니다.</p>
+            </Section>
           )}
         </div>
       </div>
     )
   }
 
-  // Property detail
-  const isObj  = type === 'objectProperty'
-  const prop   = isObj ? ontology.objectProperties[uri] : ontology.dataProperties[uri]
+  // 속성 상세
+  const isObj = type === 'objectProperty'
+  const prop  = isObj ? ontology.objectProperties[uri] : ontology.dataProperties[uri]
   if (!prop) return null
-  const label  = getDisplayName(prop, lang)
-  const propComments = getComments(prop, lang)
+  const comments = getComments(prop, lang)
 
   return (
     <div className="detail-panel">
       <div className="detail-content">
-        <div className="detail-header">
-          <div className="detail-header-main">
-            <h2>{label}</h2>
-            <UriRow uri={uri} showToast={showToast} />
-          </div>
-          <div style={{ display: 'flex', gap: 6, flexShrink: 0 }}>
-            <button className="btn btn-ghost btn-sm" onClick={() => onEdit(type, uri)}>편집</button>
-            <DeleteButton key={uri} onDelete={() => onDelete(uri, type)} />
-          </div>
-        </div>
+        <Header type={isObj ? 'obj' : 'data'} kind={isObj ? 'Object Property' : 'Data Property'} label={getDisplayName(prop, lang)} uri={uri}
+                showToast={showToast} onEdit={() => onEdit(type, uri)} onDelete={() => onDelete(uri, type)} onClose={onClose} />
 
-        <div>
-          <span className={`tag ${isObj ? 'tag-obj' : 'tag-data'}`} style={{ fontSize: 13 }}>
-            {isObj ? 'Object Property' : 'Data Property'}
-          </span>
-        </div>
-
-        {propComments.length > 0 && (
+        {comments.length > 0 && (
           <Section title="설명">
-            {propComments.map((c, i) => (
-              <p key={i} className="detail-comment">{c}</p>
-            ))}
+            {comments.map((c, i) => <p key={i} className="detail-comment">{c}</p>)}
           </Section>
         )}
 
-        {prop.domains.length > 0 && (
-          <Section title="도메인 (Domain)">
-            <div className="chip-list">
-              {prop.domains.map(u => (
-                <ClassChip key={u} uri={u} ontology={ontology} onSelectClass={onSelectClass} lang={lang} />
-              ))}
+        <Section title="관계">
+          <div className="flow">
+            <div className="flow-end">
+              <span className="flow-label">Domain</span>
+              <TargetList uris={prop.domains} {...links} />
             </div>
-          </Section>
-        )}
-
-        {prop.ranges.length > 0 && (
-          <Section title="범위 (Range)">
-            <div className="chip-list">
-              {prop.ranges.map(u => (
-                ontology.classes[u]
-                  ? <ClassChip key={u} uri={u} ontology={ontology} onSelectClass={onSelectClass} lang={lang} />
-                  : <span key={u} className="chip chip-range" title={u}>{shorten(u, pfx)}</span>
-              ))}
+            <div className={`flow-link flow-link--${isObj ? 'obj' : 'data'}`}>{getDisplayName(prop, lang)}</div>
+            <div className="flow-end">
+              <span className="flow-label">Range</span>
+              <TargetList uris={prop.ranges} {...links} />
             </div>
-          </Section>
-        )}
+          </div>
+        </Section>
 
         {isObj && prop.characteristics.length > 0 && (
-          <Section title="특성 (Characteristics)">
-            <div className="chip-list">
-              {prop.characteristics.map(c => (
-                <span key={c} className="tag tag-char" style={{ padding: '4px 12px', borderRadius: 12 }}>{c}</span>
-              ))}
-            </div>
+          <Section title="Characteristics">
+            <p className="detail-comment">{prop.characteristics.join(', ')}</p>
           </Section>
         )}
 
         {isObj && prop.inverseOf.length > 0 && (
-          <Section title="역관계 (InverseOf)">
-            <div className="chip-list">
-              {prop.inverseOf.map(u => (
-                <span key={u} className="chip chip-range" title={u}>{shorten(u, pfx)}</span>
-              ))}
-            </div>
+          <Section title="InverseOf">
+            <ul className="detail-list">
+              {prop.inverseOf.map(u => <li key={u} title={u}>{shorten(u, ontology.prefixes)}</li>)}
+            </ul>
           </Section>
         )}
       </div>
