@@ -77,7 +77,8 @@ function Icon({ name, size = 16 }) {
 }
 const DEFAULT_STYLE = { bg: '#FFFFFF', border: '#10B981' }
 const FULL_GRAPH_WARN_THRESHOLD = 150
-const PAGE_SIZE = 8       // 한 번에 펼치는 이웃 수. 더 있으면 "+N 더보기" 노드로 남긴다.
+const PAGE_SIZE = 8       // 한 번에 펼치는 이웃 수. 더 있으면 "+N" 더보기 노드로 남긴다.
+const MORE_SIZE = 30
 const BOX_W = 100         // 노드(라벨 포함) 사이 최소 간격. 이보다 가까우면 겹친 것으로 본다.
 const BOX_H = 68
 const BASE_OWNER = '__base__'      // 최초 뷰(선택/전체 그래프)에서 그려진 요소의 소유자
@@ -127,16 +128,13 @@ const CY_STYLE = [
   {
     selector: 'node.more',
     style: {
-      'shape': 'round-rectangle',
-      'width': 70,
-      'height': 26,
-      'background-color': '#EEF0FE',
-      'border-width': 1.5,
-      'border-style': 'dashed',
-      'border-color': '#6366F1',
-      'color': '#6366F1',
+      'width': MORE_SIZE,
+      'height': MORE_SIZE,
+      'background-color': '#DFE1FC',
+      'border-width': 0,
+      'color': '#4F52D4',
       'font-weight': 'bold',
-      'font-size': 10,
+      'font-size': 11,
       'text-valign': 'center',
       'text-margin-y': 0,
       'text-wrap': 'none',
@@ -269,6 +267,8 @@ export default function GraphView({ ontology, selectedItem, onSelectClass, onSel
   const toolbarRef                                      = useRef(null)
   const legendRef                                       = useRef(null)
   const [actionNode, setActionNode]                     = useState(null)
+  const [pointedId, setPointedId]                       = useState(null) // 마우스가 올라간 노드 (확장/접기 버튼 표시용)
+  const pointTimerRef                                   = useRef(null)
   const [hasGraph, setHasGraph]                         = useState(false)
 
   useEffect(() => { ontologyRef.current = ontology }, [ontology])
@@ -401,11 +401,13 @@ export default function GraphView({ ontology, selectedItem, onSelectClass, onSel
     // 호버/눌림 피드백: 살짝 커졌다가 눌리고 튕겨 돌아온다.
     cy.on('mouseover', 'node', e => {
       hoveredRef.current = e.target.id()
+      pointAt(e.target.id())
       container.style.cursor = 'pointer'
       scaleNode(e.target, 1.08, 170, OVERSHOOT)
     })
     cy.on('mouseout', 'node', e => {
       if (hoveredRef.current === e.target.id()) hoveredRef.current = null
+      unpoint()
       container.style.cursor = ''
       scaleNode(e.target, 1, 220, SOFT_OUT)
     })
@@ -791,7 +793,7 @@ export default function GraphView({ ontology, selectedItem, onSelectClass, onSel
     const node = cy?.getElementById(uri)
     if (!cy || !ont || !node || node.empty() || busyRef.current) return
 
-    // 아직 그래프에 없는 이웃 중 한 페이지만 펼치고, 나머지는 "+N 더보기" 로 남긴다.
+    // 아직 그래프에 없는 이웃 중 한 페이지만 펼치고, 나머지는 "+N" 더보기 노드로 남긴다.
     const { nodeIds, edges } = collectNeighbors(ont, uri)
     const missing   = [...nodeIds].filter(id => cy.getElementById(id).empty())
     const pageIds   = missing.slice(0, PAGE_SIZE)
@@ -826,7 +828,7 @@ export default function GraphView({ ontology, selectedItem, onSelectClass, onSel
       ...pageIds.map(id => ({ data: makeNodeData(id, ont), position: { ...center } })),
       ...(restCount > 0
         ? [
-            { data: { id: moreId, label: `+${restCount} 더보기`, isMore: true, parentUri: uri }, classes: 'more', position: { ...center } },
+            { data: { id: moreId, label: `+${restCount}`, isMore: true, parentUri: uri }, classes: 'more', position: { ...center } },
             { data: { id: moreEdgeId, source: uri, target: moreId, label: '' }, classes: 'more-edge' },
           ]
         : []),
@@ -954,7 +956,7 @@ export default function GraphView({ ontology, selectedItem, onSelectClass, onSel
         if (genRef.current !== gen || nd.removed()) return
         nd.animate({ position: targets.get(nd.id()) }, { duration: dur, easing: OVERSHOOT })
         nd.animate(
-          { style: { opacity: 1, width: nd.hasClass('more') ? 70 : NODE_SIZE, height: nd.hasClass('more') ? 26 : NODE_SIZE } },
+          { style: { opacity: 1, width: nd.hasClass('more') ? MORE_SIZE : NODE_SIZE, height: nd.hasClass('more') ? MORE_SIZE : NODE_SIZE } },
           {
             duration: dur * 0.6,
             easing: SOFT_OUT,
@@ -1072,6 +1074,17 @@ export default function GraphView({ ontology, selectedItem, onSelectClass, onSel
     else showToastRef.current('더 펼칠 항목이 없습니다')
   }
 
+  // 확장/접기 버튼은 선택한 노드에 마우스를 올렸을 때만 보인다.
+  // 나타날 때는 바로, 사라질 때는 잠깐 기다렸다가 서서히. (노드에서 버튼으로 옮겨 갈 시간)
+  function pointAt(id) {
+    clearTimeout(pointTimerRef.current)
+    setPointedId(id)
+  }
+  function unpoint() {
+    clearTimeout(pointTimerRef.current)
+    pointTimerRef.current = setTimeout(() => setPointedId(null), 500)
+  }
+
   function updateActionNode() {
     const cy   = cyRef.current
     const uri  = selectedUriRef.current
@@ -1120,8 +1133,8 @@ export default function GraphView({ ontology, selectedItem, onSelectClass, onSel
 
   // 호버/눌림 시 노드 크기를 스프링처럼 바꾼다. 기본 크기로 돌아오면 임시 스타일을 걷어낸다.
   function scaleNode(node, k, duration, easing) {
-    if (!node || node.removed() || node.hasClass('spawning') || node.hasClass('leaving') || node.hasClass('more')) return
-    const base = node.hasClass('focus') ? FOCUS_SIZE : NODE_SIZE
+    if (!node || node.removed() || node.hasClass('spawning') || node.hasClass('leaving')) return
+    const base = node.hasClass('more') ? MORE_SIZE : node.hasClass('focus') ? FOCUS_SIZE : NODE_SIZE
     node.scratch('_k', k)
     node.animate(
       { style: { width: base * k, height: base * k } },
@@ -1366,12 +1379,14 @@ export default function GraphView({ ontology, selectedItem, onSelectClass, onSel
         )}
 
         {actionNode && (
-          <div className="node-actions" key={actionNode.uri} style={{ left: actionNode.x, top: actionNode.y }}>
+          <div className={`node-actions${actionNode.uri === pointedId ? ' is-visible' : ''}`}
+               key={actionNode.uri} style={{ left: actionNode.x, top: actionNode.y }}
+               onMouseEnter={() => pointAt(actionNode.uri)} onMouseLeave={unpoint}>
             {actionNode.canExpand && (
-              <button className="node-action-btn" title="펼치기" onClick={() => expandNode(actionNode.uri)}>＋</button>
+              <button className="node-action-btn" title="펼치기" onClick={() => { setPointedId(null); expandNode(actionNode.uri) }}>＋</button>
             )}
             {actionNode.expanded && (
-              <button className="node-action-btn node-action-btn--collapse" title="접기" onClick={() => collapseNode(actionNode.uri)}>－</button>
+              <button className="node-action-btn node-action-btn--collapse" title="접기" onClick={() => { setPointedId(null); collapseNode(actionNode.uri) }}>－</button>
             )}
           </div>
         )}
@@ -1382,7 +1397,7 @@ export default function GraphView({ ontology, selectedItem, onSelectClass, onSel
               <div className="legend-pop-section">
                 <div className="legend-section-title">표시</div>
                 <div className="legend-pop-row"><span className="legend-chip">+N</span>숨겨진 연결 항목 수</div>
-                <div className="legend-pop-row"><span className="legend-more">+N 더보기</span>클릭하면 더 보기</div>
+                <div className="legend-pop-row"><span className="legend-more">+N</span>눌러서 더 보기</div>
               </div>
               <div className="legend-pop-section">
                 <div className="legend-section-title">사용 방법</div>
