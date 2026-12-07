@@ -9,8 +9,8 @@ import EditModal from './components/EditModal'
 
 const ACCEPTED_EXTS = ['ttl', 'owl', 'n3']
 
-const SIDEBAR_MIN = 180
-const DETAIL_MIN  = 220
+const SIDEBAR_MIN = 220
+const DETAIL_MIN  = 280
 
 function cloneOntology(ont) {
   return JSON.parse(JSON.stringify(ont))
@@ -107,14 +107,18 @@ export default function App() {
     e.preventDefault()
     const startX     = e.clientX
     const startW     = which === 'sidebar' ? sidebarWidthRef.current : detailWidthRef.current
-    const [MIN, MAX] = which === 'sidebar' ? [SIDEBAR_MIN, 520] : [DETAIL_MIN, 600]
+    const [MIN, LIMIT] = which === 'sidebar' ? [SIDEBAR_MIN, 520] : [DETAIL_MIN, 600]
+    // 반대쪽 패널을 빼고도 그래프가 320px 은 남도록 최대 너비를 제한한다.
+    const other = document.querySelector(which === 'sidebar' ? '.detail-dock' : '.sidebar')?.offsetWidth ?? 0
+    const MAX = Math.max(MIN, Math.min(LIMIT, window.innerWidth - other - 320))
     const SNAP_W     = which === 'sidebar' ? 120 : 150  // 드래그를 이 값 미만까지 당겼을 때만 닫힘
     const COLLAPSE_FLOOR = 48  // 닫힘 존에서도 계속 좁아지는 모습을 보여줄 하한선
     const DEFAULT_W  = which === 'sidebar' ? 260 : 340
     setIsResizing(true)
     let lastRawW = startW  // 클램프 전 원시 너비 추적
     const onMove = ev => {
-      const rawW = startW + ev.clientX - startX
+      // 상세 패널은 오른쪽에 있으므로 왼쪽으로 끌수록 넓어진다.
+      const rawW = startW + (which === 'sidebar' ? 1 : -1) * (ev.clientX - startX)
       lastRawW = rawW
       // MIN 밑으로 당기면 그 자리에서 멈춘 것처럼 보이다가 놓는 순간 갑자기 닫혀버리면
       // 사용자가 놀라므로, 닫힘 판정 구간(SNAP_W)에 들어서는 동안에도 계속 좁아지는
@@ -137,6 +141,17 @@ export default function App() {
     document.addEventListener('mousemove', onMove)
     document.addEventListener('mouseup', onUp)
   }, [])
+
+  // Esc: 상세 패널 닫기
+  useEffect(() => {
+    const onEsc = e => {
+      if (e.key !== 'Escape' || editModal) return
+      if (e.target.tagName === 'INPUT' || e.target.tagName === 'TEXTAREA') return
+      setDetailOpen(false)
+    }
+    window.addEventListener('keydown', onEsc)
+    return () => window.removeEventListener('keydown', onEsc)
+  }, [editModal])
 
   const handleFileLoad = useCallback((name, text) => {
     try {
@@ -190,11 +205,15 @@ export default function App() {
   }, [loadFile])
 
   // ── Selection ─────────────────────────────────────────────
-  const handleSelectClass    = useCallback((uri) => setSelectedItem({ type: 'class', uri }), [])
-  const handleSelectProperty = useCallback((uri, type) => setSelectedItem({ type, uri }), [])
+  // 항목을 고르면 상세 패널이 열린다. (선택과 같은 렌더에서 열어야 그래프가 줄어든 크기를 기준으로 배치된다)
+  const select = useCallback((item) => { setSelectedItem(item); setDetailOpen(true) }, [])
+  const handleSelectClass    = useCallback((uri) => select({ type: 'class', uri }), [select])
+  const handleSelectProperty = useCallback((uri, type) => select({ type, uri }), [select])
+  const closeDetail          = useCallback(() => setDetailOpen(false), [])
+  const clearSelection       = useCallback(() => setSelectedItem(null), [])
   // 그래프 안에서 고른 항목: 상세 패널만 갱신하고 그래프는 다시 그리지 않는다 (확장 상태 유지)
-  const handleGraphSelectClass    = useCallback((uri) => setSelectedItem({ type: 'class', uri, fromGraph: true }), [])
-  const handleGraphSelectProperty = useCallback((uri, type) => setSelectedItem({ type, uri, fromGraph: true }), [])
+  const handleGraphSelectClass    = useCallback((uri) => select({ type: 'class', uri, fromGraph: true }), [select])
+  const handleGraphSelectProperty = useCallback((uri, type) => select({ type, uri, fromGraph: true }), [select])
 
   // ── Mutations ─────────────────────────────────────────────
   const addClass = useCallback((data) => {
@@ -416,29 +435,21 @@ export default function App() {
     [ontology]
   )
 
+  const detailVisible = detailOpen && !!ontology && !!selectedItem
+
   const layoutClassName = [
     'layout',
     !sidebarOpen && 'sidebar-collapsed',
-    !detailOpen  && 'detail-collapsed',
     isResizing   && 'layout--resizing',
   ].filter(Boolean).join(' ')
 
   const layoutStyle = useMemo(() => ({
-    gridTemplateColumns: [
-      sidebarOpen ? `${sidebarWidth}px` : '0px',
-      '8px',
-      detailOpen ? `${detailWidth}px` : '0px',
-      '8px',
-      '1fr',
-    ].join(' '),
+    gridTemplateColumns: [sidebarOpen ? `${sidebarWidth}px` : '0px', '1px', 'minmax(0, 1fr)'].join(' '),
     // 최소 너비 밑으로 당기는 중(닫힘 판정 구간)에는 옅어지게 해서
     // "더 당기면 닫힌다"는 신호를 준다
     '--sidebar-fade': sidebarWidth < SIDEBAR_MIN ? Math.max(0.2, sidebarWidth / SIDEBAR_MIN) : 1,
-    '--detail-fade':  detailWidth  < DETAIL_MIN  ? Math.max(0.2, detailWidth  / DETAIL_MIN)  : 1,
-    transition: isResizing
-      ? 'none'
-      : 'grid-template-columns 0.26s cubic-bezier(0.4,0,0.2,1)',
-  }), [sidebarOpen, sidebarWidth, detailOpen, detailWidth, isResizing])
+    transition: isResizing ? 'none' : 'grid-template-columns 0.26s cubic-bezier(0.4,0,0.2,1)',
+  }), [sidebarOpen, sidebarWidth, isResizing])
 
   return (
     <div
@@ -452,14 +463,13 @@ export default function App() {
         ontology={ontology}
         fileName={fileName}
         onFileLoad={handleFileLoad}
-        lang={lang}
-        onLangChange={setLang}
-        availableLangs={availableLangs}
         onExport={exportTTL}
         canUndo={canUndo}
         canRedo={canRedo}
         onUndo={undo}
         onRedo={redo}
+        sidebarOpen={sidebarOpen}
+        onToggleSidebar={() => setSidebarOpen(v => !v)}
       />
 
       <div className={layoutClassName} style={layoutStyle}>
@@ -472,53 +482,46 @@ export default function App() {
           onAdd={handleAdd}
         />
 
-        <div
-          className="panel-sep panel-sep--sidebar"
-          onMouseDown={sidebarOpen ? e => startResize('sidebar', e) : undefined}
-        >
-          <button
-            className="panel-toggle-btn"
-            onClick={() => setSidebarOpen(v => !v)}
-            onMouseDown={e => e.stopPropagation()}
-            title={sidebarOpen ? '목록 패널 접기' : '목록 패널 펼치기'}
-          >
-            {sidebarOpen ? '‹' : '›'}
-          </button>
+        <div className="panel-sep" onMouseDown={sidebarOpen ? e => startResize('sidebar', e) : undefined} />
+
+        <div className="workspace">
+          <GraphView
+            ontology={ontology}
+            selectedItem={selectedItem}
+            onSelectClass={handleGraphSelectClass}
+            onSelectProperty={handleGraphSelectProperty}
+            onClearSelection={closeDetail}
+            onReset={clearSelection}
+            detailVisible={detailVisible}
+            showToast={showToast}
+            lang={lang}
+            onLangChange={setLang}
+            availableLangs={availableLangs}
+          />
+
+          {detailVisible && (
+            <aside
+              className="detail-dock"
+              style={{
+                width: detailWidth,
+                opacity: detailWidth < DETAIL_MIN ? Math.max(0.2, detailWidth / DETAIL_MIN) : 1,
+              }}
+            >
+              <div className="detail-resizer" onMouseDown={e => startResize('detail', e)} />
+              <DetailPanel
+                ontology={ontology}
+                selectedItem={selectedItem}
+                onSelectClass={handleSelectClass}
+                onSelectProperty={handleSelectProperty}
+                showToast={showToast}
+                lang={lang}
+                onDelete={deleteItem}
+                onEdit={handleEditItem}
+                onClose={closeDetail}
+              />
+            </aside>
+          )}
         </div>
-
-        <DetailPanel
-          ontology={ontology}
-          selectedItem={selectedItem}
-          onSelectClass={handleSelectClass}
-          onSelectProperty={handleSelectProperty}
-          showToast={showToast}
-          lang={lang}
-          onDelete={deleteItem}
-          onEdit={handleEditItem}
-        />
-
-        <div
-          className="panel-sep panel-sep--detail"
-          onMouseDown={detailOpen ? e => startResize('detail', e) : undefined}
-        >
-          <button
-            className="panel-toggle-btn"
-            onClick={() => setDetailOpen(v => !v)}
-            onMouseDown={e => e.stopPropagation()}
-            title={detailOpen ? '상세 패널 접기' : '상세 패널 펼치기'}
-          >
-            {detailOpen ? '‹' : '›'}
-          </button>
-        </div>
-
-        <GraphView
-          ontology={ontology}
-          selectedItem={selectedItem}
-          onSelectClass={handleGraphSelectClass}
-          onSelectProperty={handleGraphSelectProperty}
-          showToast={showToast}
-          lang={lang}
-        />
       </div>
 
       {editModal && ontology && (

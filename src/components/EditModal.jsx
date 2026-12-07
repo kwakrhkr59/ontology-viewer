@@ -274,7 +274,7 @@ export default function EditModal({ mode = 'add', type, uri, ontology, lang, onS
   }
 
   const TITLE = {
-    class:          isEdit ? '클래스 편집'            : '새 클래스 추가',
+    class:          isEdit ? 'Class 편집'            : '새 Class 추가',
     objectProperty: isEdit ? 'Object Property 편집'  : '새 Object Property 추가',
     dataProperty:   isEdit ? 'Data Property 편집'    : '새 Data Property 추가',
   }
