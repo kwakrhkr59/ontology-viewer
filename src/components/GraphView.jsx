@@ -148,7 +148,7 @@ const CY_STYLE = [
   {
     selector: '.fade',
     style: {
-      'transition-property': 'opacity',
+      'transition-property': 'opacity, background-color, border-color, border-width, color',
       'transition-duration': '0.35s',
       'transition-timing-function': 'ease-out',
     },
@@ -242,6 +242,7 @@ function buildColorMap(ont, mode) {
 
 export default function GraphView({ ontology, selectedItem, onSelectClass, onSelectProperty, onClearSelection, onReset, detailVisible, showToast, lang, onLangChange, availableLangs }) {
   const containerRef        = useRef(null)
+  const containerLeftRef    = useRef(null)
   const cyRef               = useRef(null)
   const layoutIdx           = useRef(0)
   const ontologyRef         = useRef(ontology)
@@ -373,6 +374,8 @@ export default function GraphView({ ontology, selectedItem, onSelectClass, onSel
         return
       }
       selectedUriRef.current = id
+      e.target.stop() // 눌림 반동이 이전 크기로 되돌아가려 하므로 멈추고 바로 선택 크기로 키운다
+      setFocus([id])
       onSelectClass(id)
       const expandIfAny = () => {
         const node = cy.getElementById(id)
@@ -390,7 +393,7 @@ export default function GraphView({ ontology, selectedItem, onSelectClass, onSel
       onClearSelectionRef.current?.()
       if (!selectedUriRef.current) return
       selectedUriRef.current = null
-      cy.nodes().removeClass('focus')
+      setFocus([])
       updateActionNode()
       applyDim()
     })
@@ -420,7 +423,7 @@ export default function GraphView({ ontology, selectedItem, onSelectClass, onSel
       }
     })
 
-    const ro = new ResizeObserver(() => resizeKeepingCenter(cy))
+    const ro = new ResizeObserver(() => syncSize(cy))
     ro.observe(containerRef.current)
 
     return () => {
@@ -458,8 +461,7 @@ export default function GraphView({ ontology, selectedItem, onSelectClass, onSel
       if (selectedItem.type === 'class') {
         const node = cy.getElementById(selectedItem.uri)
         if (node.nonempty()) {
-          cy.nodes().removeClass('focus')
-          node.addClass('focus')
+          setFocus([selectedItem.uri])
           selectedUriRef.current = selectedItem.uri
           updateActionNode()
           applyDim()
@@ -504,18 +506,21 @@ export default function GraphView({ ontology, selectedItem, onSelectClass, onSel
   useEffect(() => { clearGraph() }, [ontology]) // eslint-disable-line react-hooks/exhaustive-deps
 
   // ── 크기 변화 대응 ─────────────────────────────────────────
-  function resizeKeepingCenter(cy) {
+  // 그래프 영역의 크기가 바뀌어도 노드가 화면의 같은 자리에 머물게 한다.
+  function syncSize(cy) {
     if (cy.destroyed()) return
-    const w = cy.width(), h = cy.height()
+    const left = containerRef.current.getBoundingClientRect().left
+    const prev = containerLeftRef.current
+    containerLeftRef.current = left
     cy.resize()
-    if (w && h) cy.panBy({ x: (cy.width() - w) / 2, y: (cy.height() - h) / 2 })
+    if (prev !== null && prev !== left) cy.panBy({ x: prev - left, y: 0 })
   }
 
   // 상세 패널이 열려 그래프가 좁아진 다음에 실행
   function afterResize(cy, fn) {
     requestAnimationFrame(() => requestAnimationFrame(() => {
       if (cy.destroyed()) return
-      resizeKeepingCenter(cy)
+      syncSize(cy)
       fn()
     }))
   }
@@ -588,7 +593,7 @@ export default function GraphView({ ontology, selectedItem, onSelectClass, onSel
     const nodes = [{ data: makeNodeData(uri, ont), classes: 'focus' }]
     nodeIds.forEach(id => nodes.push({ data: makeNodeData(id, ont) }))
 
-    applyGraph(cy, [...nodes, ...edges])
+    applyGraph(cy, [...nodes, ...edges], uri)
   }
 
   function buildPropGraph(cy, ont, uri, type) {
@@ -653,24 +658,114 @@ export default function GraphView({ ontology, selectedItem, onSelectClass, onSel
     applyGraph(cy, [...nodes.values(), ...edges])
   }
 
-  function applyGraph(cy, elements) {
-    genRef.current++
-    busyRef.current = false
+  // 선택 표시(.focus)를 옮긴다. 크기와 색이 한 번에 바뀌지 않도록 서서히 전환한다.
+  function setFocus(ids) {
+    const cy = cyRef.current
+    if (!cy) return
+    const next = new Set(ids)
+    cy.nodes().not('.leaving').not('.spawning').forEach(node => {
+      const on = next.has(node.id())
+      if (on === node.hasClass('focus')) return
+      node.addClass('fade')
+      const from = node.width()
+      node.toggleClass('focus', on)
+      const k  = hoveredRef.current === node.id() ? 1.08 : 1
+      const to = (on ? FOCUS_SIZE : NODE_SIZE) * k
+      node.scratch('_k', k)
+      node.style({ width: from, height: from })
+      node.animate(
+        { style: { width: to, height: to } },
+        {
+          duration: 380 * MOTION, // 눌림 반동(320ms)보다 늦게 끝나야 최종 크기가 남는다
+          easing: SOFT_OUT,
+          queue: false,
+          complete: () => { if (node.scratch('_k') === 1) node.removeStyle('width height') },
+        }
+      )
+    })
+  }
+
+  // 새 그래프로 바꾼다. 양쪽에 다 있는 노드는 미끄러지듯 옮기고,
+  // 빠지는 것은 흐려지며 사라지고, 새 것은 선택한 노드에서 퍼져 나온다.
+  function applyGraph(cy, elements, anchorId) {
+    const gen = ++genRef.current
+    busyRef.current = true
     hoveredRef.current = null
     cy.stop()
     cy.elements().stop()
-    cy.elements().remove()
+    cy.elements('.leaving').remove()
+    cy.elements().removeClass('spawning fade').removeStyle('opacity width height')
     expansionsRef.current.clear()
     ownersRef.current.clear()
     pendingExpandRef.current = null
 
-    cy.add(elements)
+    const nextIds = new Set(elements.map(el => el.data.id))
+    const gone  = cy.elements().filter(el => !nextIds.has(el.id()))
+    const kept  = cy.elements().difference(gone)
+    const added = cy.add(elements.filter(el => cy.getElementById(el.data.id).empty()))
+    kept.removeClass('expanded')
+    kept.forEach(el => el.data(elements.find(spec => spec.data.id === el.id()).data))
+
+    const next  = kept.union(added)
+    const nodes = next.nodes()
+    next.forEach(el => ownersRef.current.set(el.id(), new Set([BASE_OWNER])))
+    gone.addClass('leaving')
     setHasGraph(true)
-    cy.elements().forEach(el => ownersRef.current.set(el.id(), new Set([BASE_OWNER])))
     refreshHidden()
-    runLayout(cy)
+
+    // 목표 위치를 먼저 계산해 둔다. (화면은 움직이지 않는다)
+    const from = new Map(kept.nodes().map(n => [n.id(), { ...n.position() }]))
+    runLayoutSync(cy, null, next)
+    const pos = new Map(nodes.map(n => [n.id(), { ...n.position() }]))
+    separate(pos, new Set(pos.keys()), null)
+
+    // 고른 노드가 이미 화면에 있었다면 그 자리를 기준으로, 아니면 화면 가운데에 펼친다.
+    const anchorFrom = from.get(anchorId)
+    const view = cy.extent()
+    const xs0 = [...pos.values()].map(p => p.x), ys0 = [...pos.values()].map(p => p.y)
+    const origin = anchorFrom
+      ? pos.get(anchorId)
+      : { x: (Math.min(...xs0) + Math.max(...xs0)) / 2, y: (Math.min(...ys0) + Math.max(...ys0)) / 2 }
+    const base = anchorFrom ?? { x: view.x1 + view.w / 2, y: view.y1 + view.h / 2 }
+    const dx = base.x - origin.x, dy = base.y - origin.y
+    pos.forEach((p, id) => pos.set(id, { x: p.x + dx, y: p.y + dy }))
+    const spawnAt = pos.get(anchorId) ?? base
+
+    const addedNodes = added.nodes()
+    const addedEdges = added.edges()
+    addedNodes.addClass('spawning').style('opacity', 0)
+    addedNodes.forEach(n => n.position(spawnAt))
+    kept.nodes().forEach(n => n.position(from.get(n.id())))
+    addedEdges.addClass('spawning').style('opacity', 0)
+
+    const move = 480 * MOTION
+    gone.animate({ style: { opacity: 0 } }, { duration: 200 * MOTION, queue: false })
+    setFocus(elements.filter(el => el.classes === 'focus').map(el => el.data.id))
+    kept.nodes().forEach(n => n.animate({ position: pos.get(n.id()) }, { duration: move, easing: 'ease-in-out-cubic', queue: false }))
+    addedNodes.forEach(n => {
+      n.animate({ position: pos.get(n.id()) }, { duration: move, easing: SOFT_OUT, queue: false })
+      n.animate({ style: { opacity: 1 } }, { duration: move * 0.7, queue: false })
+    })
+    addedEdges.delay(move * 0.35).animate({ style: { opacity: 1 } }, { duration: move * 0.65 })
+
+    if (nodes.nonempty()) {
+      const xs = [...pos.values()].map(p => p.x), ys = [...pos.values()].map(p => p.y)
+      const x1 = Math.min(...xs) - 50, y1 = Math.min(...ys) - 40
+      focusCamera(cy, { x1, y1, w: Math.max(...xs) + 50 - x1, h: Math.max(...ys) + 60 - y1 }, true)
+    }
+
     updateActionNode()
     applyDim()
+    setTimeout(() => {
+      if (genRef.current !== gen) return
+      gone.remove()
+      added.removeStyle('opacity')
+      added.removeClass('spawning')
+      busyRef.current = false
+      refreshHidden()
+      applyDim()
+      updateActionNode()
+    }, move + 60)
   }
 
   // ── 확장 / 접기 ───────────────────────────────────────────
@@ -1002,9 +1097,10 @@ export default function GraphView({ ontology, selectedItem, onSelectClass, onSel
   }
 
   // 애니메이션 없이 배치만 계산한다. fcose 는 기존 노드를 제자리에 고정하고 새 노드만 자리 잡게 한다.
-  function runLayoutSync(cy, startPos) {
+  function runLayoutSync(cy, startPos, eles = cy.elements()) {
     const name = LAYOUTS[layoutIdx.current]
-    cy.layout({
+    const viewport = { zoom: cy.zoom(), pan: { ...cy.pan() } }
+    eles.layout({
       name,
       animate: false,
       padding: 50,
@@ -1019,6 +1115,7 @@ export default function GraphView({ ontology, selectedItem, onSelectClass, onSel
           }
         : {}),
     }).run()
+    cy.viewport(viewport)
   }
 
   // 호버/눌림 시 노드 크기를 스프링처럼 바꾼다. 기본 크기로 돌아오면 임시 스타일을 걷어낸다.
