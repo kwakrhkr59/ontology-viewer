@@ -33,6 +33,8 @@ const COLOR_MODES = ['none', 'root', 'tree']
 const COLOR_MODE_LABELS = { none: '색상 · 없음', root: '색상 · 루트', tree: '색상 · 트리' }
 const DEFAULT_STYLE = { bg: '#FFFFFF', border: '#10B981' }
 const FULL_GRAPH_WARN_THRESHOLD = 150
+const EXPAND_CONFIRM_THRESHOLD = 20 // 한 번에 추가되는 노드가 이 수를 넘으면 재확인
+const BASE_OWNER = '__base__'      // 최초 뷰(선택/전체 그래프)에서 그려진 요소의 소유자
 
 const CY_STYLE = [
   {
@@ -41,7 +43,10 @@ const CY_STYLE = [
       'background-color': 'data(bgColor)',
       'border-width': 2,
       'border-color': 'data(borderColor)',
-      'label': 'data(label)',
+      'label': ele => {
+        const hidden = ele.data('hidden')
+        return hidden > 0 ? `${ele.data('label')}  (+${hidden})` : ele.data('label')
+      },
       'color': '#566080',
       'text-valign': 'bottom',
       'text-margin-y': 8,
@@ -63,6 +68,13 @@ const CY_STYLE = [
       'font-weight': 'bold',
       'width': 44,
       'height': 44,
+    },
+  },
+  {
+    selector: 'node.expanded',
+    style: {
+      'border-style': 'double',
+      'border-width': 5,
     },
   },
   {
@@ -143,15 +155,22 @@ export default function GraphView({ ontology, selectedItem, onSelectClass, onSel
   const langRef             = useRef(lang)
   const currentView         = useRef(null)
   const onSelectPropertyRef = useRef(onSelectProperty)
+  const showToastRef        = useRef(showToast)
+  const selectedUriRef      = useRef(null)   // 확장/접기 버튼을 붙일 노드
+  const ownersRef           = useRef(new Map())      // 요소 id -> 그 요소를 필요로 하는 확장 노드 uri 집합
+  const expansionsRef       = useRef(new Map())      // 확장된 노드 uri -> 그 확장이 필요로 하는 요소 id 집합
+  const pendingExpandRef    = useRef(null)           // 대량 확장 재확인 대기 중인 노드
 
   const [colorMode, setColorMode]                       = useState('none')
   const [curLayout, setCurLayout]                       = useState(LAYOUTS[0])
   const [awaitingFullGraphConfirm, setAwaitingFullGraphConfirm] = useState(false)
   const [legendOpen, setLegendOpen]                     = useState(true)
+  const [actionNode, setActionNode]                     = useState(null)
 
   useEffect(() => { ontologyRef.current = ontology }, [ontology])
   useEffect(() => { langRef.current = lang }, [lang])
   useEffect(() => { onSelectPropertyRef.current = onSelectProperty }, [onSelectProperty])
+  useEffect(() => { showToastRef.current = showToast }, [showToast])
 
   const { map: colorMap, roots } = useMemo(
     () => buildColorMap(ontology, colorMode),
@@ -212,6 +231,16 @@ export default function GraphView({ ontology, selectedItem, onSelectClass, onSel
       if (ontologyRef.current?.classes[id]) onSelectClass(id)
     })
 
+    // 더블탭: 확장할 이웃이 있으면 확장, 없고 확장된 상태면 접기
+    cy.on('dbltap', 'node', e => {
+      const id = e.target.id()
+      if (!ontologyRef.current?.classes[id]) return
+      toggleExpand(id)
+    })
+
+    // 선택 노드 옆의 확장/접기 버튼이 팬·줌·배치 변화를 따라가도록 위치 갱신
+    cy.on('render', updateActionNode)
+
     cy.on('tap', 'edge', e => {
       if (e.target.hasClass('subclass')) return
       const propUri = e.target.data('propUri')
@@ -250,11 +279,31 @@ export default function GraphView({ ontology, selectedItem, onSelectClass, onSel
     const ont = ontologyRef.current
     if (!cy || !ont || !selectedItem) return
 
+    // 그래프 안에서 고른 항목은 그래프를 유지한 채 강조/버튼 위치만 바꾼다.
+    if (selectedItem.fromGraph) {
+      if (selectedItem.type === 'class') {
+        const node = cy.getElementById(selectedItem.uri)
+        if (node.nonempty()) {
+          cy.nodes().removeClass('focus')
+          node.addClass('focus')
+          selectedUriRef.current = selectedItem.uri
+          updateActionNode()
+          return
+        }
+      } else {
+        selectedUriRef.current = null
+        updateActionNode()
+        return
+      }
+    }
+
     if (selectedItem.type === 'class') {
       currentView.current = { type: 'class', uri: selectedItem.uri }
+      selectedUriRef.current = selectedItem.uri
       buildClassGraph(cy, ont, selectedItem.uri)
     } else {
       currentView.current = { type: 'prop', uri: selectedItem.uri, propType: selectedItem.type }
+      selectedUriRef.current = null
       buildPropGraph(cy, ont, selectedItem.uri, selectedItem.type)
     }
   }, [selectedItem])
@@ -263,6 +312,11 @@ export default function GraphView({ ontology, selectedItem, onSelectClass, onSel
   useEffect(() => {
     cyRef.current?.elements().remove()
     currentView.current = null
+    selectedUriRef.current = null
+    ownersRef.current.clear()
+    expansionsRef.current.clear()
+    pendingExpandRef.current = null
+    setActionNode(null)
     setAwaitingFullGraphConfirm(false)
   }, [ontology])
 
@@ -279,68 +333,52 @@ export default function GraphView({ ontology, selectedItem, onSelectClass, onSel
   }
 
   // ── 그래프 빌더 ───────────────────────────────────────────
-  function buildClassGraph(cy, ont, uri) {
+  // 클래스 한 개의 1-hop 이웃(상위/하위/관계 클래스)과 연결 간선을 모은다.
+  // 간선 id 는 어느 쪽 노드에서 모아도 같도록 방향 중립적으로 만든다.
+  function collectNeighbors(ont, uri) {
     const cls = ont.classes[uri]
-    if (!cls) return
+    const nodeIds = new Set()
+    const edges   = new Map()
+    if (!cls) return { nodeIds, edges: [] }
 
-    const nodes      = new Map()
-    const edges      = []
-    const addedEdges = new Set()
-
-    const addNode = (u, cls2 = '') => {
-      if (nodes.has(u)) return
-      nodes.set(u, { data: makeNodeData(u, ont), classes: cls2 })
+    const addEdge = (id, source, target, label, propUri) => {
+      if (edges.has(id)) return
+      nodeIds.add(source)
+      nodeIds.add(target)
+      edges.set(id, propUri
+        ? { data: { id, source, target, label, propUri } }
+        : { data: { id, source, target, label: '' }, classes: 'subclass' })
     }
 
-    addNode(uri, 'focus')
-
-    cls.superClasses.forEach(sup => {
-      addNode(sup)
-      const eid = `sc_${uri}_${sup}`
-      if (!addedEdges.has(eid)) {
-        addedEdges.add(eid)
-        edges.push({ data: { id: eid, source: uri, target: sup, label: '' }, classes: 'subclass' })
-      }
-    })
-
-    cls.subClasses.forEach(sub => {
-      addNode(sub)
-      const eid = `sc_${sub}_${uri}`
-      if (!addedEdges.has(eid)) {
-        addedEdges.add(eid)
-        edges.push({ data: { id: eid, source: sub, target: uri, label: '' }, classes: 'subclass' })
-      }
-    })
+    cls.superClasses.forEach(sup => addEdge(`sc_${uri}_${sup}`, uri, sup))
+    cls.subClasses.forEach(sub => addEdge(`sc_${sub}_${uri}`, sub, uri))
 
     cls.outObjProps.forEach(pUri => {
       const p = ont.objectProperties[pUri]
       if (!p) return
       const label = getDisplayName(p, langRef.current)
-      p.ranges.forEach(r => {
-        addNode(r)
-        const eid = `op_out_${pUri}_${uri}_${r}`
-        if (!addedEdges.has(eid)) {
-          addedEdges.add(eid)
-          edges.push({ data: { id: eid, source: uri, target: r, label, propUri: pUri } })
-        }
-      })
+      p.ranges.forEach(r => addEdge(`op_${pUri}_${uri}_${r}`, uri, r, label, pUri))
     })
 
     cls.inObjProps.forEach(pUri => {
       const p = ont.objectProperties[pUri]
       if (!p) return
       const label = getDisplayName(p, langRef.current)
-      p.domains.forEach(d => {
-        addNode(d)
-        const eid = `op_in_${pUri}_${d}_${uri}`
-        if (!addedEdges.has(eid)) {
-          addedEdges.add(eid)
-          edges.push({ data: { id: eid, source: d, target: uri, label, propUri: pUri } })
-        }
-      })
+      p.domains.forEach(d => addEdge(`op_${pUri}_${d}_${uri}`, d, uri, label, pUri))
     })
 
-    applyGraph(cy, [...nodes.values(), ...edges])
+    nodeIds.delete(uri)
+    return { nodeIds, edges: [...edges.values()] }
+  }
+
+  function buildClassGraph(cy, ont, uri) {
+    if (!ont.classes[uri]) return
+
+    const { nodeIds, edges } = collectNeighbors(ont, uri)
+    const nodes = [{ data: makeNodeData(uri, ont), classes: 'focus' }]
+    nodeIds.forEach(id => nodes.push({ data: makeNodeData(id, ont) }))
+
+    applyGraph(cy, [...nodes, ...edges])
   }
 
   function buildPropGraph(cy, ont, uri, type) {
@@ -407,8 +445,178 @@ export default function GraphView({ ontology, selectedItem, onSelectClass, onSel
 
   function applyGraph(cy, elements) {
     cy.elements().remove()
+    expansionsRef.current.clear()
+    ownersRef.current.clear()
+    pendingExpandRef.current = null
+
     cy.add(elements)
+    cy.elements().forEach(el => ownersRef.current.set(el.id(), new Set([BASE_OWNER])))
+    refreshHidden()
     runLayout(cy)
+    updateActionNode()
+  }
+
+  // ── 확장 / 접기 ───────────────────────────────────────────
+  // 각 노드에 아직 그래프에 없는 이웃이 몇 개인지 기록한다. (라벨의 +N, 확장 버튼 활성화에 사용)
+  function refreshHidden() {
+    const cy  = cyRef.current
+    const ont = ontologyRef.current
+    if (!cy || !ont) return
+    cy.batch(() => {
+      cy.nodes().forEach(node => {
+        const { nodeIds, edges } = collectNeighbors(ont, node.id())
+        let hidden = 0
+        nodeIds.forEach(id => { if (cy.getElementById(id).empty()) hidden++ })
+        const hiddenEdges = edges.filter(e => cy.getElementById(e.data.id).empty()).length
+        node.data({ hidden, hiddenEdges })
+      })
+    })
+  }
+
+  function expandNode(uri) {
+    const cy  = cyRef.current
+    const ont = ontologyRef.current
+    const node = cy?.getElementById(uri)
+    if (!cy || !ont || !node || node.empty()) return
+
+    const { nodeIds, edges } = collectNeighbors(ont, uri)
+    const newNodeIds = [...nodeIds].filter(id => cy.getElementById(id).empty())
+    const newEdges   = edges.filter(e => cy.getElementById(e.data.id).empty())
+
+    if (!newNodeIds.length && !newEdges.length) {
+      showToastRef.current('확장할 이웃이 없습니다')
+      return
+    }
+
+    if (newNodeIds.length > EXPAND_CONFIRM_THRESHOLD && pendingExpandRef.current !== uri) {
+      pendingExpandRef.current = uri
+      showToastRef.current(`이웃 ${newNodeIds.length}개 — 다시 누르면 확장합니다`)
+      return
+    }
+    pendingExpandRef.current = null
+
+    // 새 노드는 확장한 노드 주변 원 위에 놓고, 기존 노드는 제자리에 고정한 채 배치한다.
+    const existingIds = cy.nodes().map(n => n.id())
+    const center = node.position()
+    const radius = 120
+    const added = newNodeIds.map((id, i) => {
+      const angle = (2 * Math.PI * i) / newNodeIds.length
+      return {
+        data: makeNodeData(id, ont),
+        position: { x: center.x + radius * Math.cos(angle), y: center.y + radius * Math.sin(angle) },
+      }
+    })
+    cy.add([...added, ...newEdges])
+
+    // 이 확장이 필요로 하는 모든 요소(이미 있던 것 포함)의 소유자로 등록
+    const ids = new Set([...nodeIds, ...edges.map(e => e.data.id)])
+    ids.forEach(id => {
+      if (!ownersRef.current.has(id)) ownersRef.current.set(id, new Set())
+      ownersRef.current.get(id).add(uri)
+    })
+    expansionsRef.current.set(uri, ids)
+    node.addClass('expanded')
+
+    refreshHidden()
+    runExpandLayout(cy, uri, existingIds)
+    updateActionNode()
+  }
+
+  function collapseNode(uri) {
+    const cy  = cyRef.current
+    const ids = expansionsRef.current.get(uri)
+    if (!cy || !ids) return
+    expansionsRef.current.delete(uri)
+    cy.getElementById(uri).removeClass('expanded')
+
+    // 다른 확장/기본 뷰가 필요로 하지 않는 요소만 제거
+    const orphaned = []
+    ids.forEach(id => {
+      const owners = ownersRef.current.get(id)
+      if (!owners) return
+      owners.delete(uri)
+      if (owners.size === 0) {
+        ownersRef.current.delete(id)
+        orphaned.push(id)
+      }
+    })
+
+    // 제거되는 노드가 스스로 확장돼 있었다면 그 확장도 함께 접는다.
+    orphaned.forEach(id => { if (expansionsRef.current.has(id)) collapseNode(id) })
+    cy.remove(orphaned.map(id => cy.getElementById(id)).reduce((acc, el) => acc.union(el), cy.collection()))
+
+    refreshHidden()
+    updateActionNode()
+  }
+
+  function toggleExpand(uri) {
+    const node = cyRef.current?.getElementById(uri)
+    if (!node || node.empty()) return
+    if (node.data('hidden') > 0 || node.data('hiddenEdges') > 0) expandNode(uri)
+    else if (expansionsRef.current.has(uri)) collapseNode(uri)
+    else showToastRef.current('확장할 이웃이 없습니다')
+  }
+
+  function updateActionNode() {
+    const cy   = cyRef.current
+    const uri  = selectedUriRef.current
+    const node = cy && uri ? cy.getElementById(uri) : null
+    if (!node || node.empty()) {
+      setActionNode(prev => (prev === null ? prev : null))
+      return
+    }
+    const pos  = node.renderedPosition()
+    const r    = node.renderedOuterWidth() / 2
+    const next = {
+      uri,
+      x: Math.round(pos.x + r * 0.75),
+      y: Math.round(pos.y - r * 0.75),
+      canExpand: node.data('hidden') > 0 || node.data('hiddenEdges') > 0,
+      expanded:  expansionsRef.current.has(uri),
+    }
+    setActionNode(prev =>
+      prev && prev.uri === next.uri && prev.x === next.x && prev.y === next.y &&
+      prev.canExpand === next.canExpand && prev.expanded === next.expanded
+        ? prev : next
+    )
+  }
+
+  // 기존 노드 위치를 고정하고 새 노드만 자리 잡게 한다. (fcose 외 레이아웃은 전체 재배치)
+  function runExpandLayout(cy, uri, existingIds) {
+    const name = LAYOUTS[layoutIdx.current]
+    if (name !== 'fcose') { runLayout(cy); return }
+
+    const layout = cy.layout({
+      name: 'fcose',
+      animate: true,
+      animationDuration: 350,
+      padding: 50,
+      nodeDimensionsIncludeLabels: true,
+      ...FCOSE_OPTIONS,
+      randomize: false,
+      fixedNodeConstraint: existingIds.map(id => ({ nodeId: id, position: { ...cy.getElementById(id).position() } })),
+    })
+    // 새로 생긴 이웃이 화면 밖이면 확장한 노드 주변이 보이도록 이동
+    layout.one('layoutstop', () => {
+      const hood = cy.getElementById(uri).closedNeighborhood()
+      const bb = hood.renderedBoundingBox()
+      if (bb.x1 < 0 || bb.y1 < 0 || bb.x2 > cy.width() || bb.y2 > cy.height()) {
+        cy.animate({ fit: { eles: hood, padding: 60 }, duration: 300 })
+      }
+    })
+    layout.run()
+  }
+
+  const handleResetView = () => {
+    const cy  = cyRef.current
+    const ont = ontologyRef.current
+    const view = currentView.current
+    if (!cy || !ont || !view) return
+    if (view.type === 'class') buildClassGraph(cy, ont, view.uri)
+    else if (view.type === 'prop') buildPropGraph(cy, ont, view.uri, view.propType)
+    else buildFullGraph(cy, ont)
+    selectedUriRef.current = view.type === 'class' ? view.uri : null
+    updateActionNode()
   }
 
   function runLayout(cy, name) {
@@ -447,6 +655,7 @@ export default function GraphView({ ontology, selectedItem, onSelectClass, onSel
 
     setAwaitingFullGraphConfirm(false)
     currentView.current = { type: 'full' }
+    selectedUriRef.current = null
     buildFullGraph(cy, ont)
     showToast('전체 그래프 표시 중')
   }, [showToast, awaitingFullGraphConfirm]) // eslint-disable-line react-hooks/exhaustive-deps
@@ -487,9 +696,23 @@ export default function GraphView({ ontology, selectedItem, onSelectClass, onSel
         </div>
       )}
 
+      {actionNode && (
+        <div className="node-actions" style={{ left: actionNode.x, top: actionNode.y }}>
+          {actionNode.canExpand && (
+            <button className="node-action-btn" title="이웃 노드 확장 (더블탭)" onClick={() => expandNode(actionNode.uri)}>＋</button>
+          )}
+          {actionNode.expanded && (
+            <button className="node-action-btn node-action-btn--collapse" title="확장한 노드 접기" onClick={() => collapseNode(actionNode.uri)}>－</button>
+          )}
+        </div>
+      )}
+
       <div className="graph-controls">
         <button className="graph-btn" onClick={handleFit}>전체 보기</button>
         <button className="graph-btn" onClick={handleToggleLayout}>레이아웃: {curLayout}</button>
+        {ontology && (
+          <button className="graph-btn" onClick={handleResetView}>그래프 초기화</button>
+        )}
         {ontology && (
           <button
             className={`graph-btn${awaitingFullGraphConfirm ? ' graph-btn--active' : ''}`}
@@ -530,6 +753,7 @@ export default function GraphView({ ontology, selectedItem, onSelectClass, onSel
             <div className="legend-item"><div className="legend-dot" style={{ background: '#fff', border: '2px solid #10B981' }} />연결 클래스</div>
             <div className="legend-item"><div className="legend-line" style={{ background: '#F59E0B' }} />Object Property</div>
             <div className="legend-item"><div className="legend-dashed" style={{ borderColor: '#CDD4ED' }} />SubClassOf</div>
+            <div className="legend-item" style={{ color: '#99A3BE' }}>(+N) 숨은 이웃 · ＋/더블탭으로 확장</div>
           </>
         ) : null}
       </div>
