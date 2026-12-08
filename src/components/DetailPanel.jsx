@@ -17,6 +17,67 @@ function Section({ title, count, children }) {
   )
 }
 
+function InstanceLink({ uri, ontology, onSelectInstance, lang }) {
+  return (
+    <button className="detail-instance" onClick={() => onSelectInstance(uri)} title={uri}>
+      <span>
+        {getDisplayName(ontology.instances[uri], lang)}
+        {ontology.instances[uri].hint && <small className="detail-hint">{ontology.instances[uri].hint}</small>}
+      </span>
+    </button>
+  )
+}
+
+// 수가 많은 목록은 나눠서 보여준다.
+function Capped({ items, step = 50, children }) {
+  const [limit, setLimit] = useState(step)
+  return (
+    <>
+      {children(items.slice(0, limit))}
+      {items.length > limit && (
+        <button className="detail-more" onClick={() => setLimit(limit + step * 4)}>
+          더 보기 ({(items.length - limit).toLocaleString()}개 남음)
+        </button>
+      )}
+    </>
+  )
+}
+
+// 인스턴스의 연결표. 클래스 상세의 표와 같이 왼쪽에서 오른쪽으로 읽는다.
+function LinkTable({ links, incoming, ontology, onSelectInstance, onSelectProperty, lang }) {
+  return (
+    <Capped items={links}>
+      {shown => (
+        <div className="rel">
+          <div className="rel-row rel-head">
+            <span>{incoming ? 'Instance' : 'Property'}</span>
+            <span />
+            <span>{incoming ? 'Property' : 'Instance'}</span>
+          </div>
+          {shown.map(({ p, id }) => {
+            const prop = ontology.objectProperties[p]
+            const name = (
+              <div>
+                {prop
+                  ? <button className="detail-prop detail-prop--obj" onClick={() => onSelectProperty(p, 'objectProperty')} title={p}>{getDisplayName(prop, lang)}</button>
+                  : <span className="detail-datatype" title={p}>{shorten(p, ontology.prefixes)}</span>}
+              </div>
+            )
+            const other = <div><InstanceLink uri={id} ontology={ontology} onSelectInstance={onSelectInstance} lang={lang} /></div>
+            return (
+              <div className="rel-row" key={`${p} ${id}`}>
+                {incoming ? other : name}
+                <span className="rel-arrow" aria-hidden="true">→</span>
+                {incoming ? name : other}
+              </div>
+            )
+          })}
+        </div>
+      )}
+    </Capped>
+  )
+}
+
 // 클래스는 그래프의 노드처럼 동그라미를 붙인 링크, 데이터 타입 등은 고정폭 글자
 function Target({ uri, ontology, onSelectClass, lang }) {
   const cls = ontology.classes[uri]
@@ -98,8 +159,8 @@ function Header({ type, kind, label, uri, showToast, onEdit, onDelete, onClose }
       <div className="detail-topline">
         <span className={`detail-kind detail-kind--${type}`}>{kind}</span>
         <div className="detail-actions">
-          <button className="text-btn text-btn--edit" onClick={onEdit}>편집</button>
-          <DeleteButton key={uri} onDelete={onDelete} />
+          {onEdit && <button className="text-btn text-btn--edit" onClick={onEdit}>편집</button>}
+          {onDelete && <DeleteButton key={uri} onDelete={onDelete} />}
           <button className="icon-btn" onClick={onClose} title="닫기" aria-label="닫기">✕</button>
         </div>
       </div>
@@ -112,16 +173,79 @@ function Header({ type, kind, label, uri, showToast, onEdit, onDelete, onClose }
   )
 }
 
-export default function DetailPanel({ ontology, selectedItem, onSelectClass, onSelectProperty, showToast, lang, onDelete, onEdit, onClose }) {
+export default function DetailPanel({ ontology, selectedItem, onSelectClass, onSelectProperty, onSelectInstance, showToast, lang, onDelete, onEdit, onClose }) {
   if (!ontology || !selectedItem) return null
 
   const { type, uri } = selectedItem
   const links = { ontology, onSelectClass, lang }
 
+  if (type === 'instance') {
+    const inst = ontology.instances[uri]
+    if (!inst) return null
+    const comments = getComments(inst, lang)
+    const types = inst.types.filter(t => ontology.classes[t])
+    const linkProps = { ontology, onSelectInstance, onSelectProperty, lang }
+
+    return (
+      <div className="detail-panel">
+        <div className="detail-content" key={uri}>
+          <Header type="instance" kind="Instance" label={getDisplayName(inst, lang)} uri={uri}
+                  showToast={showToast} onClose={onClose} />
+
+          {comments.length > 0 && (
+            <Section title="설명">
+              {comments.map((c, i) => <p key={i} className="detail-comment">{c}</p>)}
+            </Section>
+          )}
+
+          <Section title="Class">
+            <TargetList uris={types} {...links} />
+          </Section>
+
+          {inst.values.length > 0 && (
+            <Section title="Data Values" count={inst.values.length}>
+              <Capped items={inst.values}>
+                {shown => (
+                  <dl className="detail-values">
+                    {shown.map((v, i) => {
+                      const prop = ontology.dataProperties[v.p]
+                      return (
+                        <div key={i}>
+                          <dt title={v.p}>{prop ? getDisplayName(prop, lang) : shorten(v.p, ontology.prefixes)}</dt>
+                          <dd>
+                            {v.iri ? <span className="detail-datatype">{shorten(v.value, ontology.prefixes)}</span> : v.value}
+                            {v.lang && <span className="detail-lang">{v.lang}</span>}
+                          </dd>
+                        </div>
+                      )
+                    })}
+                  </dl>
+                )}
+              </Capped>
+            </Section>
+          )}
+
+          {inst.out.length > 0 && (
+            <Section title="Relations (Outbound)" count={inst.out.length}>
+              <LinkTable links={inst.out} {...linkProps} />
+            </Section>
+          )}
+
+          {inst.in.length > 0 && (
+            <Section title="Relations (Inbound)" count={inst.in.length}>
+              <LinkTable links={inst.in} incoming {...linkProps} />
+            </Section>
+          )}
+        </div>
+      </div>
+    )
+  }
+
   if (type === 'class') {
     const cls = ontology.classes[uri]
     if (!cls) return null
     const comments = getComments(cls, lang)
+    const members = ontology.instancesOf[uri] ?? []
     const table = (uris, map, propType, direction) => (
       <PropTable uris={uris} map={map} type={propType} direction={direction}
                  onSelectProperty={onSelectProperty} {...links} />
@@ -169,7 +293,21 @@ export default function DetailPanel({ ontology, selectedItem, onSelectClass, onS
             </Section>
           )}
 
-          {!cls.superClasses.length && !cls.subClasses.length &&
+          {members.length > 0 && (
+            <Section title="Instances" count={members.length.toLocaleString()}>
+              <Capped key={uri} items={members} step={20}>
+                {shown => (
+                  <ul className="detail-list">
+                    {shown.map(u => (
+                      <li key={u}><InstanceLink uri={u} ontology={ontology} onSelectInstance={onSelectInstance} lang={lang} /></li>
+                    ))}
+                  </ul>
+                )}
+              </Capped>
+            </Section>
+          )}
+
+          {!members.length && !cls.superClasses.length && !cls.subClasses.length &&
            !cls.outObjProps.length && !cls.inObjProps.length && !cls.dataProps.length && (
             <Section title="관계">
               <p className="detail-comment">연결된 관계나 속성이 없습니다.</p>

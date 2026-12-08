@@ -1,4 +1,5 @@
 import { useState, useMemo, useRef, useEffect } from 'react'
+import InstanceList from './InstanceList'
 import { getDisplayName } from '../utils/ttlParser'
 
 const TABS = [
@@ -95,7 +96,7 @@ function ClassTreeNode({ cls, classes, depth, selectedUri, onSelect, expanded, o
   )
 }
 
-const TAB_DATA = { classes: 'classes', objProps: 'objectProperties', dataProps: 'dataProperties' }
+const TAB_DATA = { classes: 'classes', objProps: 'objectProperties', dataProps: 'dataProperties', instances: 'instances' }
 
 const ADD_LABELS = {
   class:          'Class 추가',
@@ -103,7 +104,7 @@ const ADD_LABELS = {
   dataProperty:   'Data Property 추가',
 }
 
-export default function Sidebar({ ontology, selectedItem, onSelectClass, onSelectProperty, lang, onAdd }) {
+export default function Sidebar({ ontology, selectedItem, onSelectClass, onSelectProperty, lang, onAdd, onSelectInstance }) {
   const [activeTab, setActiveTab]     = useState('classes')
   const [query, setQuery]             = useState('')
   const [expanded, setExpanded]       = useState(new Set())
@@ -189,13 +190,27 @@ export default function Sidebar({ ontology, selectedItem, onSelectClass, onSelec
 
   const selectedUri  = selectedItem?.uri
   const selectedType = selectedItem?.type
-  const activeTabDef = TABS.find(t => t.id === activeTab)
+  const hasInstances = !!ontology && Object.keys(ontology.instances).length > 0
+  const tabs = hasInstances ? [...TABS, { id: 'instances', label: 'Instances' }] : TABS
+  const activeTabDef = tabs.find(t => t.id === activeTab)
+
+  // 그래프나 상세 패널에서 인스턴스를 고르면 Instances 탭으로 옮긴다.
+  useEffect(() => {
+    if (selectedType !== 'instance' || activeTab === 'instances') return
+    setActiveTab('instances')
+    setQuery('')
+  }, [selectedUri, selectedType]) // eslint-disable-line react-hooks/exhaustive-deps
+
+  // 인스턴스가 없는 파일을 새로 열면 Classes 탭으로 돌아간다.
+  useEffect(() => {
+    if (activeTab === 'instances' && !hasInstances) setActiveTab('classes')
+  }, [activeTab, hasInstances])
 
   return (
     <div className="sidebar">
-      <div className={`sidebar-tabs${tabsOverflow ? ' tabs-overflowing' : ''}`}>
+      <div className={`sidebar-tabs${tabsOverflow ? ' tabs-overflowing' : ''}${hasInstances ? ' sidebar-tabs--four' : ''}`}>
         <div className="sidebar-tab-list" ref={tabListRef}>
-          {TABS.map(tab => (
+          {tabs.map(tab => (
             <div
               key={tab.id}
               data-tab={tab.id}
@@ -203,7 +218,7 @@ export default function Sidebar({ ontology, selectedItem, onSelectClass, onSelec
               onClick={() => handleTabClick(tab.id)}
             >
               {tab.label}
-              {ontology && <span className="sidebar-tab-count">{Object.keys(ontology[TAB_DATA[tab.id]]).length}</span>}
+              {ontology && <span className="sidebar-tab-count">{Object.keys(ontology[TAB_DATA[tab.id]]).length.toLocaleString()}</span>}
             </div>
           ))}
         </div>
@@ -313,10 +328,15 @@ export default function Sidebar({ ontology, selectedItem, onSelectClass, onSelec
               ))
         )}
 
+        {hasInstances && activeTab === 'instances' && (
+          <InstanceList ontology={ontology} query={q} lang={lang}
+                        selectedUri={selectedType === 'instance' ? selectedUri : null} onSelect={onSelectInstance} />
+        )}
+
         <div style={{ height: 8 }} />
       </div>
 
-      {ontology && (
+      {ontology && activeTabDef?.addType && (
         <button className="sidebar-add" onClick={() => onAdd(activeTabDef.addType)}>
           <span aria-hidden="true">+</span>
           {ADD_LABELS[activeTabDef.addType]}

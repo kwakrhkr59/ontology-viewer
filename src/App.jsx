@@ -12,8 +12,10 @@ const ACCEPTED_EXTS = ['ttl', 'owl', 'n3']
 const SIDEBAR_MIN = 220
 const DETAIL_MIN  = 280
 
+// 편집은 스키마만 바꾼다. 인스턴스와 보존 트리플은 크고 바뀌지 않으므로 함께 쓴다.
 function cloneOntology(ont) {
-  return JSON.parse(JSON.stringify(ont))
+  const { instances, instancesOf, extra, ...schema } = ont
+  return { ...JSON.parse(JSON.stringify(schema)), instances, instancesOf, extra }
 }
 
 export default function App() {
@@ -162,7 +164,8 @@ export default function App() {
       setParseError(null)
       const langs = getAvailableLangs(parsed)
       setLang(langs.has('en') ? 'en' : langs.has('ko') ? 'ko' : [...langs][0] || 'en')
-      showToast(`파일을 불러왔습니다 (클래스 ${Object.keys(parsed.classes).length}개)`)
+      const instanceCount = Object.keys(parsed.instances).length
+      showToast(`파일을 불러왔습니다 (클래스 ${Object.keys(parsed.classes).length}개${instanceCount ? `, 인스턴스 ${instanceCount.toLocaleString()}개` : ''})`)
     } catch (err) {
       console.error('[OntologyViewer] parse error:', err)
       setParseError(err.message)
@@ -209,11 +212,13 @@ export default function App() {
   const select = useCallback((item) => { setSelectedItem(item); setDetailOpen(true) }, [])
   const handleSelectClass    = useCallback((uri) => select({ type: 'class', uri }), [select])
   const handleSelectProperty = useCallback((uri, type) => select({ type, uri }), [select])
+  const handleSelectInstance = useCallback((uri) => select({ type: 'instance', uri }), [select])
   const closeDetail          = useCallback(() => setDetailOpen(false), [])
   const clearSelection       = useCallback(() => setSelectedItem(null), [])
   // 그래프 안에서 고른 항목: 상세 패널만 갱신하고 그래프는 다시 그리지 않는다 (확장 상태 유지)
   const handleGraphSelectClass    = useCallback((uri) => select({ type: 'class', uri, fromGraph: true }), [select])
   const handleGraphSelectProperty = useCallback((uri, type) => select({ type, uri, fromGraph: true }), [select])
+  const handleGraphSelectInstance = useCallback((uri) => select({ type: 'instance', uri, fromGraph: true }), [select])
 
   // ── Mutations ─────────────────────────────────────────────
   const addClass = useCallback((data) => {
@@ -480,6 +485,7 @@ export default function App() {
           onSelectProperty={handleSelectProperty}
           lang={lang}
           onAdd={handleAdd}
+          onSelectInstance={handleSelectInstance}
         />
 
         <div className="panel-sep" onMouseDown={sidebarOpen ? e => startResize('sidebar', e) : undefined} />
@@ -490,6 +496,7 @@ export default function App() {
             selectedItem={selectedItem}
             onSelectClass={handleGraphSelectClass}
             onSelectProperty={handleGraphSelectProperty}
+            onSelectInstance={handleGraphSelectInstance}
             onClearSelection={closeDetail}
             onReset={clearSelection}
             detailVisible={detailVisible}
@@ -513,6 +520,7 @@ export default function App() {
                 selectedItem={selectedItem}
                 onSelectClass={handleSelectClass}
                 onSelectProperty={handleSelectProperty}
+                onSelectInstance={handleSelectInstance}
                 showToast={showToast}
                 lang={lang}
                 onDelete={deleteItem}
