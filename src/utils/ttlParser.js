@@ -23,7 +23,14 @@ const R = {
   unionOf:     'http://www.w3.org/2002/07/owl#unionOf',
   first:       'http://www.w3.org/1999/02/22-rdf-syntax-ns#first',
   rest:        'http://www.w3.org/1999/02/22-rdf-syntax-ns#rest',
+  Individual:  'http://www.w3.org/2002/07/owl#NamedIndividual',
+  prefLabel:   'http://www.w3.org/2004/02/skos/core#prefLabel',
+  definition:  'http://www.w3.org/2004/02/skos/core#definition',
 }
+
+const CHARACTERISTIC_TYPES = new Set([
+  R.Functional, R.InvFunc, R.Transitive, R.Symmetric, R.Asymmetric, R.Reflexive, R.Irreflexive,
+])
 
 function extractPrefixes(text) {
   const prefixes = {}
@@ -65,6 +72,9 @@ export function parseTTLText(text) {
   const hasType = (subj, type) =>
     store.countQuads(subj, R.type, type, null) > 0
 
+  // union 으로 풀어 읽은 blank node 들. 내보낼 때 다시 만들어 쓰므로 원문에서는 뺀다.
+  const unionNodes = new Set()
+
   const listMembers = (head) => {
     const members = []
     const seen = new Set()
@@ -76,6 +86,7 @@ export function parseTTLText(text) {
       })
       node = store.getQuads(node, R.rest, null, null)[0]?.object
     }
+    if (members.length) seen.forEach(id => unionNodes.add(id))
     return members
   }
 
@@ -93,6 +104,7 @@ export function parseTTLText(text) {
           if (!members.length) return
           members.forEach(m => uris.add(m))
           unions.push(members)
+          unionNodes.add(q.object.value)
         })
       }
     })
@@ -199,14 +211,84 @@ export function parseTTLText(text) {
     }
   })
 
+  // ── Instances (ABox) ──────────────────────────────────────
+  // 파일 안의 Class 로 타입을 적었거나 owl:NamedIndividual 인 대상
+  const schemaUris = new Set([
+    ...classUris,
+    ...Object.keys(objectProperties),
+    ...Object.keys(dataProperties),
+    ...Object.keys(annotationProperties),
+  ])
+  const instanceUris = new Set()
+  store.getQuads(null, R.type, null, null).forEach(q => {
+    if (q.subject.termType !== 'NamedNode' || schemaUris.has(q.subject.value)) return
+    if (q.object.value === R.Individual || classUris.has(q.object.value)) instanceUris.add(q.subject.value)
+  })
+
+  const instances = {}
+  const instancesOf = {}
+  instanceUris.forEach(uri => {
+    const inst = { uri, labels: [], comments: [], types: [], values: [], out: [], in: [] }
+    const prefLabels = []
+    store.getQuads(uri, null, null, null).forEach(({ predicate, object: o }) => {
+      const pred = predicate.value
+      const text = { value: o.value, lang: o.language || '' }
+      if (pred === R.type) {
+        if (o.termType === 'NamedNode' && o.value !== R.Individual) inst.types.push(o.value)
+      } else if (pred === R.label) inst.labels.push(text)
+      else if (pred === R.comment || pred === R.definition) inst.comments.push(text)
+      else if (o.termType === 'Literal') {
+        if (pred === R.prefLabel) prefLabels.push(text)
+        inst.values.push({ p: pred, ...text })
+      } else if (o.termType === 'NamedNode') {
+        if (instanceUris.has(o.value)) inst.out.push({ p: pred, id: o.value })
+        else inst.values.push({ p: pred, value: o.value, iri: true })
+      }
+    })
+    if (!inst.labels.length) inst.labels = prefLabels
+    instances[uri] = inst
+  })
+  // 이름이 같은 인스턴스는 구분할 수 있게 URI 의 바로 윗 경로를 덧붙여 보여준다.
+  const nameCount = new Map()
+  instanceUris.forEach(uri => nameCount.set(localName(uri), (nameCount.get(localName(uri)) ?? 0) + 1))
+  Object.values(instances).forEach(inst => {
+    if (nameCount.get(localName(inst.uri)) > 1) inst.hint = inst.uri.split(/[#\/]/).at(-2) ?? ''
+  })
+
+  Object.values(instances).forEach(inst => {
+    inst.types.forEach(t => { (instancesOf[t] ??= []).push(inst.uri) })
+    inst.out.forEach(({ p, id }) => instances[id].in.push({ p, id: inst.uri }))
+  })
+
+  // ── 내보낼 때 그대로 보존할 트리플 ─────────────────────────
+  // 위에서 읽어 serializer 가 다시 쓰는 것만 빼고 모두 남긴다. (인스턴스, 그 밖의 주석 등)
+  const regenerated = ({ subject, predicate, object }) => {
+    if (subject.termType === 'BlankNode') return unionNodes.has(subject.value)
+    const s = subject.value, pred = predicate.value, o = object.value
+    const named = object.termType === 'NamedNode'
+    const text = pred === R.label || pred === R.comment
+    const target = (pred === R.domain || pred === R.range) && (named || unionNodes.has(o))
+    if (classes[s] && (text || (pred === R.subClassOf && named) || (pred === R.type && o === R.Class))) return true
+    if (objectProperties[s] && (text || target || (pred === R.inverseOf && named) ||
+        (pred === R.type && (o === R.ObjProp || CHARACTERISTIC_TYPES.has(o))))) return true
+    if (dataProperties[s] && (text || target || (pred === R.type && o === R.DataProp))) return true
+    if (annotationProperties[s] && (text || target || (pred === R.type && o === R.AnnProp))) return true
+    return false
+  }
+  const extra = quads.filter(q => !regenerated(q))
+
   console.log('[OntologyViewer] parsed:', {
     prefixes: Object.keys(prefixes).length,
     classes: Object.keys(classes).length,
     objectProperties: Object.keys(objectProperties).length,
     dataProperties: Object.keys(dataProperties).length,
+    instances: Object.keys(instances).length,
   })
 
-  return { prefixes, classes, objectProperties, dataProperties, annotationProperties }
+  return {
+    prefixes, classes, objectProperties, dataProperties, annotationProperties,
+    instances, instancesOf, extra, schemaUris: [...schemaUris],
+  }
 }
 
 export function localName(uri) {
@@ -247,6 +329,7 @@ export function getAvailableLangs(ontology) {
     ...Object.values(ontology.objectProperties),
     ...Object.values(ontology.dataProperties),
     ...Object.values(ontology.annotationProperties),
+    ...Object.values(ontology.instances),
   ]
   allItems.forEach(item =>
     item.labels.forEach(l => { if (l.lang) langs.add(l.lang) })

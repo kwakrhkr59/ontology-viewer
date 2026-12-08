@@ -1,3 +1,5 @@
+import { Writer } from 'n3'
+
 const STD = {
   rdf:  'http://www.w3.org/1999/02/22-rdf-syntax-ns#',
   rdfs: 'http://www.w3.org/2000/01/rdf-schema#',
@@ -15,12 +17,17 @@ const CHAR_TYPES = {
   Irreflexive:       'owl:IrreflexiveProperty',
 }
 
+// 가장 긴 네임스페이스로 줄인다. 남는 이름에 '/' 같은 문자가 있으면 줄이지 않는다.
+const SAFE_LOCAL = /^([\wÀ-￿]([\wÀ-￿.-]*[\wÀ-￿-])?)?$/
+
 function shorten(uri, allPfx) {
+  let best = null
   for (const [p, ns] of Object.entries(allPfx)) {
-    if (uri.startsWith(ns)) {
-      const local = uri.slice(ns.length)
-      return p === '' ? `:${local}` : `${p}:${local}`
-    }
+    if (uri.startsWith(ns) && (!best || ns.length > best[1].length)) best = [p, ns]
+  }
+  if (best) {
+    const local = uri.slice(best[1].length)
+    if (SAFE_LOCAL.test(local)) return `${best[0]}:${local}`
   }
   return `<${uri}>`
 }
@@ -56,7 +63,25 @@ function targetPairs(pred, uris, unions = [], s, type = 'owl:Class') {
   return pairs
 }
 
-export function serializeToTTL({ prefixes, classes, objectProperties, dataProperties, annotationProperties }) {
+const RDF_TYPE = `${STD.rdf}type`
+
+// 편집 대상이 아닌 트리플(인스턴스 등)은 원문 그대로 쓴다. 삭제한 스키마 항목에 대한 것은 뺀다.
+function preserved(extra, removed, prefixes) {
+  const quads = extra.filter(q =>
+    !removed.has(q.subject.value) && !(q.predicate.value === RDF_TYPE && removed.has(q.object.value)))
+  if (!quads.length) return ''
+  const writer = new Writer({ prefixes })
+  writer.addQuads(quads)
+  let text = ''
+  writer.end((error, result) => {
+    if (error) throw error
+    text = result
+  })
+  return text
+}
+
+export function serializeToTTL(ontology) {
+  const { prefixes, classes, objectProperties, dataProperties, annotationProperties, extra = [], schemaUris = [] } = ontology
   const allPfx = { ...STD, ...prefixes }
   const s = (uri) => shorten(uri, allPfx)
   const out = []
@@ -112,5 +137,7 @@ export function serializeToTTL({ prefixes, classes, objectProperties, dataProper
     block(out, s(prop.uri), pairs)
   }
 
-  return out.join('\n')
+  const removed = new Set(schemaUris.filter(u =>
+    !classes[u] && !objectProperties[u] && !dataProperties[u] && !annotationProperties[u]))
+  return out.join('\n') + '\n' + preserved(extra, removed, allPfx)
 }

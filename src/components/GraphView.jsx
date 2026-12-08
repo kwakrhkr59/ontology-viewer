@@ -1,7 +1,7 @@
 import { useRef, useEffect, useLayoutEffect, useCallback, useState, useMemo } from 'react'
 import cytoscape from 'cytoscape'
 import fcose from 'cytoscape-fcose'
-import { getDisplayName, shorten } from '../utils/ttlParser'
+import { getDisplayName, shorten, localName } from '../utils/ttlParser'
 import ScopeMenu from './ScopeMenu'
 
 cytoscape.use(fcose)
@@ -64,6 +64,7 @@ const ICON_PATHS = {
   palette: 'M8 2a6 6 0 1 0 0 12c1 0 1.5-.7 1.2-1.5-.3-.8.2-1.5 1-1.5H12a2 2 0 0 0 2-2A6 6 0 0 0 8 2z M5.5 7.5h.01 M8 5.5h.01 M10.5 7.5h.01',
   graph:   'M4 4a1.5 1.5 0 1 0 0-.01 M12 4a1.5 1.5 0 1 0 0-.01 M8 12a1.5 1.5 0 1 0 0-.01 M5.3 4.8l1.9 5.9 M10.7 4.8L8.8 10.7 M5.5 4h5',
   check:   'M3.5 8.5l3 3 6-7',
+  instance: 'M8 5.5a2.5 2.5 0 1 0 0 5 2.5 2.5 0 0 0 0-5z M8 2v1.5 M8 12.5V14 M2 8h1.5 M12.5 8H14',
   text:    'M3 4.5V3h10v1.5 M8 3v10 M6 13h4',
   info:    'M8 6.5v7 M8 2.8h.01',
   chevron: 'M10 3.5L5.5 8l4.5 4.5',
@@ -80,6 +81,8 @@ const DEFAULT_STYLE = { bg: '#FFFFFF', border: '#10B981' }
 const FULL_GRAPH_WARN_THRESHOLD = 150
 const PAGE_SIZE = 8       // 한 번에 펼치는 이웃 수. 더 있으면 "+N" 더보기 노드로 남긴다.
 const MORE_SIZE = 30
+const INSTANCE_SIZE = 20
+const FULL_INSTANCE_LIMIT = 300 // 전체 그래프에 함께 그리는 인스턴스 수의 한도
 const BOX_W = 100         // 노드(라벨 포함) 사이 최소 간격. 이보다 가까우면 겹친 것으로 본다.
 const BOX_H = 68
 const BASE_OWNER = '__base__'      // 최초 뷰(선택/전체 그래프)에서 그려진 요소의 소유자
@@ -125,6 +128,21 @@ const CY_STYLE = [
       'width': 44,
       'height': 44,
     },
+  },
+  {
+    selector: 'node.instance',
+    style: {
+      'width': INSTANCE_SIZE,
+      'height': INSTANCE_SIZE,
+      'background-color': '#38BDF8',
+      'border-color': '#0284C7',
+      'border-width': 1.5,
+      'font-size': 9,
+    },
+  },
+  {
+    selector: 'node.instance.focus',
+    style: { 'width': 30, 'height': 30, 'background-color': '#0EA5E9', 'border-color': '#6366F1', 'border-width': 4 },
   },
   {
     selector: 'node.more',
@@ -192,6 +210,22 @@ const CY_STYLE = [
     },
   },
   {
+    selector: 'edge.type',
+    style: {
+      'width': 1.2,
+      'line-color': '#9DD5F3',
+      'line-style': 'dotted',
+      'target-arrow-color': '#9DD5F3',
+      'target-arrow-size': 6,
+      'label': '',
+    },
+  },
+  {
+    // Object Property 로 선언하지 않은 술어로 이어진 인스턴스 (출처 등)
+    selector: 'edge.link',
+    style: { 'line-color': '#B8C0D8', 'target-arrow-color': '#B8C0D8', 'color': '#7A84A3' },
+  },
+  {
     selector: 'edge.more-edge',
     style: {
       'width': 1.5,
@@ -239,14 +273,13 @@ function buildColorMap(ont, mode) {
   return { map, roots }
 }
 
-export default function GraphView({ ontology, selectedItem, onSelectClass, onSelectProperty, onClearSelection, onReset, detailVisible, showToast, lang, onLangChange, availableLangs }) {
+export default function GraphView({ ontology, selectedItem, onSelectClass, onSelectProperty, onSelectInstance, onClearSelection, onReset, detailVisible, showToast, lang, onLangChange, availableLangs }) {
   const containerRef        = useRef(null)
   const containerLeftRef    = useRef(null)
   const cyRef               = useRef(null)
   const layoutIdx           = useRef(0)
   const ontologyRef         = useRef(ontology)
   const langRef             = useRef(lang)
-  const currentView         = useRef(null)
   const onSelectPropertyRef = useRef(onSelectProperty)
   const showToastRef        = useRef(showToast)
   const detailVisibleRef    = useRef(detailVisible)
@@ -271,8 +304,11 @@ export default function GraphView({ ontology, selectedItem, onSelectClass, onSel
   const [pointedId, setPointedId]                       = useState(null) // 마우스가 올라간 노드 (확장/접기 버튼 표시용)
   const pointTimerRef                                   = useRef(null)
   const [scopeMenu, setScopeMenu]                       = useState(null)
-  const scopeRef                                        = useRef(new Map()) // 우클릭으로 범위를 정한 노드 → 켜 둔 항목
+  const scopeRef                                        = useRef(new Map()) // 우클릭으로 범위를 정한 노드 → 끈 항목
   const [hasGraph, setHasGraph]                         = useState(false)
+  const [showInstances, setShowInstances]               = useState(true)
+  const showInstancesRef                                = useRef(true)
+  const hasInstances = !!ontology && Object.keys(ontology.instances).length > 0
 
   useEffect(() => { ontologyRef.current = ontology }, [ontology])
   useEffect(() => { langRef.current = lang }, [lang])
@@ -368,7 +404,7 @@ export default function GraphView({ ontology, selectedItem, onSelectClass, onSel
         if (!busyRef.current) expandNode(e.target.data('parentUri'))
         return
       }
-      if (!ontologyRef.current?.classes[id]) return
+      if (!isEntity(ontologyRef.current, id)) return
       if (busyRef.current) return // 애니메이션 중의 연타는 무시
 
       const wasSelected = selectedUriRef.current === id
@@ -379,7 +415,7 @@ export default function GraphView({ ontology, selectedItem, onSelectClass, onSel
       selectedUriRef.current = id
       e.target.stop() // 눌림 반동이 이전 크기로 되돌아가려 하므로 멈추고 바로 선택 크기로 키운다
       setFocus([id])
-      onSelectClass(id)
+      selectNode(id)
       const expandIfAny = () => {
         const node = cy.getElementById(id)
         if (node.data('hidden') > 0 || node.data('hiddenEdges') > 0) expandNode(id)
@@ -427,7 +463,7 @@ export default function GraphView({ ontology, selectedItem, onSelectClass, onSel
     cy.on('render', updateActionNode)
 
     cy.on('tap', 'edge', e => {
-      if (e.target.hasClass('subclass')) return
+      if (e.target.hasClass('subclass') || e.target.hasClass('type')) return
       const propUri = e.target.data('propUri')
       if (propUri && ontologyRef.current?.objectProperties[propUri]) {
         onSelectPropertyRef.current(propUri, 'objectProperty')
@@ -450,11 +486,11 @@ export default function GraphView({ ontology, selectedItem, onSelectClass, onSel
     const ont = ontologyRef.current
     if (!cy || !ont) return
 
-    cy.nodes().forEach(node => node.data(makeNodeData(node.id(), ont)))
+    cy.nodes().not('.more').forEach(node => node.data(makeNodeData(node.id(), ont)))
     cy.edges('[propUri]').forEach(edge => {
       const uri  = edge.data('propUri')
       const prop = ont.objectProperties[uri] ?? ont.dataProperties[uri]
-      if (prop) edge.data('label', getDisplayName(prop, langRef.current))
+      edge.data('label', prop ? getDisplayName(prop, langRef.current) : localName(uri))
     })
   }, [colorMap, lang]) // eslint-disable-line react-hooks/exhaustive-deps
 
@@ -468,8 +504,9 @@ export default function GraphView({ ontology, selectedItem, onSelectClass, onSel
     if (!selectedItem.fromGraph) cy.resize()
 
     // 그래프 안에서 고른 항목은 그래프를 유지한 채 강조/버튼 위치만 바꾼다.
+    const isNode = selectedItem.type === 'class' || selectedItem.type === 'instance'
     if (selectedItem.fromGraph) {
-      if (selectedItem.type === 'class') {
+      if (isNode) {
         const node = cy.getElementById(selectedItem.uri)
         if (node.nonempty()) {
           setFocus([selectedItem.uri])
@@ -486,12 +523,10 @@ export default function GraphView({ ontology, selectedItem, onSelectClass, onSel
       }
     }
 
-    if (selectedItem.type === 'class') {
-      currentView.current = { type: 'class', uri: selectedItem.uri }
+    if (isNode) {
       selectedUriRef.current = selectedItem.uri
-      buildClassGraph(cy, ont, selectedItem.uri)
+      buildNodeGraph(cy, ont, selectedItem.uri)
     } else {
-      currentView.current = { type: 'prop', uri: selectedItem.uri, propType: selectedItem.type }
       selectedUriRef.current = null
       buildPropGraph(cy, ont, selectedItem.uri, selectedItem.type)
     }
@@ -504,19 +539,19 @@ export default function GraphView({ ontology, selectedItem, onSelectClass, onSel
     hoveredRef.current = null
     cyRef.current?.elements().stop()
     cyRef.current?.elements().remove()
-    currentView.current = null
     selectedUriRef.current = null
     ownersRef.current.clear()
     expansionsRef.current.clear()
     pendingExpandRef.current = null
     setActionNode(null)
     setScopeMenu(null)
-    scopeRef.current.clear()
     setAwaitingFullGraphConfirm(false)
     setHasGraph(false)
   }
 
   useEffect(() => { clearGraph() }, [ontology]) // eslint-disable-line react-hooks/exhaustive-deps
+  // 확장 범위는 파일을 새로 열 때만 버린다. (extra 는 편집해도 그대로인 원문 데이터)
+  useEffect(() => { scopeRef.current.clear() }, [ontology?.extra])
 
   // ── 크기 변화 대응 ─────────────────────────────────────────
   // 그래프 영역의 크기가 바뀌어도 노드가 화면의 같은 자리에 머물게 한다.
@@ -549,7 +584,20 @@ export default function GraphView({ ontology, selectedItem, onSelectClass, onSel
   }
 
   // ── 노드 데이터 생성 ──────────────────────────────────────
+  const isEntity = (ont, u) => !!(ont?.classes[u] || ont?.instances[u])
+
+  function selectNode(u) {
+    if (ontologyRef.current?.instances[u]) onSelectInstance(u)
+    else onSelectClass(u)
+  }
+
   function makeNodeData(u, ont) {
+    const inst = ont.instances[u]
+    if (inst) {
+      const name = getDisplayName(inst, langRef.current)
+      const short = name.length > 32 ? `${name.slice(0, 31)}…` : name
+      return { id: u, label: inst.hint ? `${short} · ${inst.hint}` : short }
+    }
     const c     = ont.classes[u]
     const color = colorMapRef.current.get(u) ?? DEFAULT_STYLE
     return {
@@ -560,10 +608,42 @@ export default function GraphView({ ontology, selectedItem, onSelectClass, onSel
     }
   }
 
+  const nodeSpec = (u, ont, focus) => ({
+    data: makeNodeData(u, ont),
+    classes: [ont.instances[u] && 'instance', focus && 'focus'].filter(Boolean).join(' '),
+  })
+
+  const typeEdge = (inst, cls) =>
+    ({ data: { id: `ty_${inst}_${cls}`, source: inst, target: cls, label: '' }, classes: 'type' })
+
+  // 인스턴스끼리의 연결. Object Property 가 아니면 회색 선으로 구분한다.
+  function assertionEdge(ont, p, source, target) {
+    const prop = ont.objectProperties[p]
+    return {
+      data: { id: `as_${p}_${source}_${target}`, source, target, propUri: p, label: prop ? getDisplayName(prop, langRef.current) : localName(p) },
+      classes: prop ? '' : 'link',
+    }
+  }
+
+  function instanceNeighbors(ont, uri) {
+    const inst  = ont.instances[uri]
+    const edges = new Map()
+    const add = e => edges.set(e.data.id, e)
+    inst.types.forEach(t => { if (ont.classes[t]) add(typeEdge(uri, t)) })
+    if (showInstancesRef.current) {
+      inst.out.forEach(({ p, id }) => add(assertionEdge(ont, p, uri, id)))
+      inst.in.forEach(({ p, id }) => add(assertionEdge(ont, p, id, uri)))
+    }
+    const nodeIds = new Set([...edges.values()].flatMap(e => [e.data.source, e.data.target]))
+    nodeIds.delete(uri)
+    return { nodeIds, edges: [...edges.values()] }
+  }
+
   // ── 그래프 빌더 ───────────────────────────────────────────
   // 클래스 한 개의 1-hop 이웃(상위/하위/관계 클래스)과 연결 간선을 모은다.
   // 간선 id 는 어느 쪽 노드에서 모아도 같도록 방향 중립적으로 만든다.
   function collectNeighbors(ont, uri) {
+    if (ont.instances[uri]) return instanceNeighbors(ont, uri)
     const cls = ont.classes[uri]
     const nodeIds = new Set()
     const edges   = new Map()
@@ -595,18 +675,42 @@ export default function GraphView({ ontology, selectedItem, onSelectClass, onSel
       p.domains.forEach(d => addEdge(`op_${pUri}_${d}_${uri}`, d, uri, label, pUri))
     })
 
+    if (showInstancesRef.current) {
+      ;(ont.instancesOf[uri] ?? []).forEach(inst => {
+        const e = typeEdge(inst, uri)
+        nodeIds.add(inst)
+        edges.set(e.data.id, e)
+      })
+    }
+
     nodeIds.delete(uri)
     return { nodeIds, edges: [...edges.values()] }
   }
 
-  function buildClassGraph(cy, ont, uri) {
-    if (!ont.classes[uri]) return
+  // 선택한 Class 또는 인스턴스와 1-hop 이웃. 인스턴스는 많을 수 있어 한 페이지만 그리고 나머지는 +N 으로 남긴다.
+  function buildNodeGraph(cy, ont, uri) {
+    if (!isEntity(ont, uri)) return
 
-    const { nodeIds, edges } = collectNeighbors(ont, uri)
-    const nodes = [{ data: makeNodeData(uri, ont), classes: 'focus' }]
-    nodeIds.forEach(id => nodes.push({ data: makeNodeData(id, ont) }))
+    const { nodeIds, edges } = scopedNeighbors(ont, uri)
+    if (edges.length < collectNeighbors(ont, uri).edges.length) {
+      showToastRef.current('좁혀 둔 확장 범위로 보여줍니다 (우클릭으로 변경)')
+    }
+    const ids       = [...nodeIds]
+    const instances = ids.filter(id => ont.instances[id])
+    const shown     = new Set([uri, ...ids.filter(id => !ont.instances[id]), ...instances.slice(0, PAGE_SIZE)])
+    const rest      = instances.length - Math.min(instances.length, PAGE_SIZE)
 
-    applyGraph(cy, [...nodes, ...edges], uri)
+    const elements = [
+      ...[...shown].map(id => nodeSpec(id, ont, id === uri)),
+      ...edges.filter(e => shown.has(e.data.source) && shown.has(e.data.target)),
+    ]
+    if (rest > 0) {
+      elements.push(
+        { data: { id: `more::${uri}`, label: `+${rest}`, isMore: true, parentUri: uri }, classes: 'more' },
+        { data: { id: `more_edge::${uri}`, source: uri, target: `more::${uri}`, label: '' }, classes: 'more-edge' },
+      )
+    }
+    applyGraph(cy, elements, uri)
   }
 
   function buildPropGraph(cy, ont, uri, type) {
@@ -668,7 +772,32 @@ export default function GraphView({ ontology, selectedItem, onSelectClass, onSel
       }))
     })
 
-    applyGraph(cy, [...nodes.values(), ...edges])
+    if (showInstancesRef.current) {
+      // Class 마다 번갈아 뽑아 한 Class 가 한도를 다 차지하지 않게 한다.
+      const groups = Object.keys(ont.classes).map(c => ont.instancesOf[c] ?? []).filter(g => g.length)
+      const picked = new Set()
+      for (let i = 0; picked.size < FULL_INSTANCE_LIMIT && groups.some(g => i < g.length); i++) {
+        for (const g of groups) {
+          if (i < g.length && picked.size < FULL_INSTANCE_LIMIT) picked.add(g[i])
+        }
+      }
+      picked.forEach(id => {
+        const inst = ont.instances[id]
+        nodes.set(id, nodeSpec(id, ont))
+        inst.types.forEach(t => { if (ont.classes[t]) edges.push(typeEdge(id, t)) })
+        inst.out.forEach(({ p, id: o }) => {
+          if (picked.has(o)) edges.push(assertionEdge(ont, p, id, o))
+        })
+      })
+    }
+
+    applyGraph(cy, [...new Map([...nodes.values(), ...edges].map(el => [el.data.id, el])).values()])
+  }
+
+  function baseSize(node, focused = node.hasClass('focus')) {
+    if (node.hasClass('more')) return MORE_SIZE
+    if (node.hasClass('instance')) return focused ? 30 : INSTANCE_SIZE
+    return focused ? FOCUS_SIZE : NODE_SIZE
   }
 
   // 선택 표시(.focus)를 옮긴다. 크기와 색이 한 번에 바뀌지 않도록 서서히 전환한다.
@@ -683,7 +812,7 @@ export default function GraphView({ ontology, selectedItem, onSelectClass, onSel
       const from = node.width()
       node.toggleClass('focus', on)
       const k  = hoveredRef.current === node.id() ? 1.08 : 1
-      const to = (on ? FOCUS_SIZE : NODE_SIZE) * k
+      const to = baseSize(node, on) * k
       node.scratch('_k', k)
       node.style({ width: from, height: from })
       node.animate(
@@ -708,7 +837,6 @@ export default function GraphView({ ontology, selectedItem, onSelectClass, onSel
     cy.elements().stop()
     cy.elements('.leaving').remove()
     cy.elements().removeClass('spawning fade').removeStyle('opacity width height')
-    scopeRef.current.clear()
     setScopeMenu(null)
     expansionsRef.current.clear()
     ownersRef.current.clear()
@@ -755,7 +883,7 @@ export default function GraphView({ ontology, selectedItem, onSelectClass, onSel
 
     const move = 480 * MOTION
     gone.animate({ style: { opacity: 0 } }, { duration: 200 * MOTION, queue: false })
-    setFocus(elements.filter(el => el.classes === 'focus').map(el => el.data.id))
+    setFocus(elements.filter(el => el.classes?.split(' ').includes('focus')).map(el => el.data.id))
     kept.nodes().forEach(n => n.animate({ position: pos.get(n.id()) }, { duration: move, easing: 'ease-in-out-cubic', queue: false }))
     addedNodes.forEach(n => {
       n.animate({ position: pos.get(n.id()) }, { duration: move, easing: SOFT_OUT, queue: false })
@@ -801,19 +929,20 @@ export default function GraphView({ ontology, selectedItem, onSelectClass, onSel
   }
 
   // 이 간선이 uri 에서 볼 때 어떤 항목인지: super, sub, out:속성, in:속성
-  function scopeKeys(uri, { source, target, propUri }) {
+  function scopeKeys(uri, { id, source, target, propUri }) {
+    if (id.startsWith('ty_')) return [source === uri ? 'type' : 'inst']
     const keys = []
     if (source === uri) keys.push(propUri ? `out:${propUri}` : 'super')
     if (target === uri) keys.push(propUri ? `in:${propUri}` : 'sub')
     return keys
   }
 
-  // 우클릭으로 범위를 정한 노드는 켜 둔 항목만 이웃으로 친다.
+  // 우클릭으로 끈 항목은 이웃에서 뺀다.
   function scopedNeighbors(ont, uri) {
     const all = collectNeighbors(ont, uri)
-    const scope = scopeRef.current.get(uri)
-    if (!scope) return all
-    const edges = all.edges.filter(e => scopeKeys(uri, e.data).some(k => scope.has(k)))
+    const off = scopeRef.current.get(uri)
+    if (!off?.size) return all
+    const edges = all.edges.filter(e => scopeKeys(uri, e.data).some(k => !off.has(k)))
     const nodeIds = new Set(edges.flatMap(e => [e.data.source, e.data.target]))
     nodeIds.delete(uri)
     return { nodeIds, edges }
@@ -860,7 +989,7 @@ export default function GraphView({ ontology, selectedItem, onSelectClass, onSel
     const newNodeIds = restCount > 0 ? [...pageIds, moreId] : pageIds
 
     cy.add([
-      ...pageIds.map(id => ({ data: makeNodeData(id, ont), position: { ...center } })),
+      ...pageIds.map(id => ({ ...nodeSpec(id, ont), position: { ...center } })),
       ...(restCount > 0
         ? [
             { data: { id: moreId, label: `+${restCount}`, isMore: true, parentUri: uri }, classes: 'more', position: { ...center } },
@@ -991,7 +1120,7 @@ export default function GraphView({ ontology, selectedItem, onSelectClass, onSel
         if (genRef.current !== gen || nd.removed()) return
         nd.animate({ position: targets.get(nd.id()) }, { duration: dur, easing: OVERSHOOT })
         nd.animate(
-          { style: { opacity: 1, width: nd.hasClass('more') ? MORE_SIZE : NODE_SIZE, height: nd.hasClass('more') ? MORE_SIZE : NODE_SIZE } },
+          { style: { opacity: 1, width: baseSize(nd), height: baseSize(nd) } },
           {
             duration: dur * 0.6,
             easing: SOFT_OUT,
@@ -1067,10 +1196,15 @@ export default function GraphView({ ontology, selectedItem, onSelectClass, onSel
   // ── 확장 범위 (우클릭 메뉴) ─────────────────────────────────
   // 지금 켜져 있는 항목. 범위를 정한 적이 없으면 화면에 보이는 연결을 기준으로 한다.
   function includedKeys(uri) {
-    const scope = scopeRef.current.get(uri)
-    if (scope) return new Set(scope)
+    const off = scopeRef.current.get(uri)
     const cy = cyRef.current
     const keys = new Set()
+    if (off) {
+      collectNeighbors(ontologyRef.current, uri).edges.forEach(e => {
+        scopeKeys(uri, e.data).forEach(k => { if (!off.has(k)) keys.add(k) })
+      })
+      return keys
+    }
     collectNeighbors(ontologyRef.current, uri).edges.forEach(e => {
       const el = cy.getElementById(e.data.id)
       if (el.nonempty() && !el.hasClass('leaving')) scopeKeys(uri, e.data).forEach(k => keys.add(k))
@@ -1081,7 +1215,7 @@ export default function GraphView({ ontology, selectedItem, onSelectClass, onSel
   function openScopeMenu(node) {
     const ont = ontologyRef.current
     const uri = node.id()
-    if (!ont?.classes[uri] || busyRef.current) return
+    if (!isEntity(ont, uri) || busyRef.current) return
 
     const neighbors = new Map() // 항목 → 이웃 클래스
     collectNeighbors(ont, uri).edges.forEach(({ data }) => {
@@ -1099,7 +1233,8 @@ export default function GraphView({ ontology, selectedItem, onSelectClass, onSel
       .map(k => {
         const out  = k.startsWith('out:')
         const prop = ont.objectProperties[k.slice(k.indexOf(':') + 1)]
-        return row(k, `${getDisplayName(prop, langRef.current)} ${out ? '→' : '←'}`, x => x === k)
+        const name = prop ? getDisplayName(prop, langRef.current) : localName(k.slice(k.indexOf(':') + 1))
+        return row(k, `${name} ${out ? '→' : '←'}`, x => x === k)
       })
       .sort((a, b) => a.label.localeCompare(b.label))
 
@@ -1113,8 +1248,13 @@ export default function GraphView({ ontology, selectedItem, onSelectClass, onSel
       included: includedKeys(uri),
       rows: [
         row('all', '전체', () => true),
-        row('super', 'SuperClass', k => k === 'super'),
-        row('sub', 'SubClass', k => k === 'sub'),
+        ...(ont.instances[uri]
+          ? [row('type', 'Class', k => k === 'type')]
+          : [
+              row('super', 'SuperClass', k => k === 'super'),
+              row('sub', 'SubClass', k => k === 'sub'),
+              ...(ont.instancesOf[uri] ? [row('inst', 'Instance', k => k === 'inst')] : []),
+            ]),
         row('out', 'Outbound', k => k.startsWith('out:')),
         row('in', 'Inbound', k => k.startsWith('in:')),
       ],
@@ -1129,7 +1269,9 @@ export default function GraphView({ ontology, selectedItem, onSelectClass, onSel
     const turnOn = !keys.every(k => included.has(k))
     const added = new Set(turnOn ? keys.filter(k => !included.has(k)) : [])
     keys.forEach(k => (turnOn ? included.add(k) : included.delete(k)))
-    scopeRef.current.set(uri, included)
+    const off = new Set(scopeRef.current.get(uri))
+    scopeMenu.rows[0].keys.forEach(k => (included.has(k) ? off.delete(k) : off.add(k)))
+    scopeRef.current.set(uri, off)
     setScopeMenu(menu => ({ ...menu, included: new Set(included) }))
     applyScope(uri, added)
   }
@@ -1139,10 +1281,10 @@ export default function GraphView({ ontology, selectedItem, onSelectClass, onSel
     const cy   = cyRef.current
     const ont  = ontologyRef.current
     const node = cy.getElementById(uri)
-    const scope = scopeRef.current.get(uri)
+    const off = scopeRef.current.get(uri)
 
     const drop = collectNeighbors(ont, uri).edges
-      .filter(e => !scopeKeys(uri, e.data).some(k => scope.has(k)))
+      .filter(e => scopeKeys(uri, e.data).every(k => off.has(k)))
       .reduce((acc, e) => acc.union(cy.getElementById(e.data.id)), cy.collection())
     const more = cy.getElementById(`more::${uri}`).union(cy.getElementById(`more_edge::${uri}`))
 
@@ -1169,7 +1311,6 @@ export default function GraphView({ ontology, selectedItem, onSelectClass, onSel
     gone.forEach(id => {
       ownersRef.current.delete(id)
       expansionsRef.current.delete(id)
-      scopeRef.current.delete(id)
     })
     expansionsRef.current.forEach((ids, owner) => {
       gone.forEach(id => ids.delete(id))
@@ -1182,7 +1323,7 @@ export default function GraphView({ ontology, selectedItem, onSelectClass, onSel
     if (gone.has(selectedUriRef.current)) {
       selectedUriRef.current = uri
       setFocus([uri])
-      onSelectClass(uri)
+      selectNode(uri)
     }
 
     const gen = genRef.current
@@ -1196,6 +1337,73 @@ export default function GraphView({ ontology, selectedItem, onSelectClass, onSel
       leaving.remove()
       busyRef.current = false
       finish()
+    }, 220 * MOTION + 30)
+  }
+
+  // 인스턴스와 그에 딸린 선만 지운다. 나머지 노드, 배치, 화면 위치는 그대로 둔다.
+  function removeInstances() {
+    const cy  = cyRef.current
+    const ont = ontologyRef.current
+    const instances = cy.nodes('.instance')
+    const gone = new Set(instances.map(n => n.id()))
+    let leaving = instances.union(instances.connectedEdges())
+
+    // "+N" 은 인스턴스를 뺀 수로 고치고, 남는 게 없으면 함께 지운다.
+    cy.nodes('.more').forEach(more => {
+      const parent = more.data('parentUri')
+      const rest = gone.has(parent) ? 0 : [...scopedNeighbors(ont, parent).nodeIds]
+        .filter(id => cy.getElementById(id).empty()).length
+      if (rest) more.data('label', `+${rest}`)
+      else leaving = leaving.union(more).union(more.connectedEdges())
+    })
+    leaving.forEach(el => { gone.add(el.id()) })
+
+    // 사라지는 인스턴스가 펼쳤던 항목은 그 인스턴스를 펼친 쪽이 이어받는다. (없으면 계속 남는다)
+    const heirs = (id, seen = new Set()) => [...(ownersRef.current.get(id) ?? [])].flatMap(owner => {
+      if (!gone.has(owner)) return [owner]
+      if (seen.has(owner)) return []
+      seen.add(owner)
+      return heirs(owner, seen)
+    })
+    const owners = new Map()
+    ownersRef.current.forEach((_, id) => {
+      if (gone.has(id)) return
+      const next = new Set(heirs(id).filter(owner => owner !== id))
+      owners.set(id, next.size ? next : new Set([BASE_OWNER]))
+    })
+    ownersRef.current = owners
+    expansionsRef.current = new Map()
+    owners.forEach((set, id) => set.forEach(owner => {
+      if (owner === BASE_OWNER) return
+      if (!expansionsRef.current.has(owner)) expansionsRef.current.set(owner, new Set())
+      expansionsRef.current.get(owner).add(id)
+    }))
+    cy.nodes().forEach(n => { if (!expansionsRef.current.has(n.id())) n.removeClass('expanded') })
+
+    // 선택해 둔 인스턴스는 그래프 강조만 푼다. 상세 패널은 그대로 둔다.
+    if (gone.has(selectedUriRef.current)) selectedUriRef.current = null
+    if (gone.has(hoveredRef.current)) hoveredRef.current = null
+    setPointedId(null)
+
+    const done = () => {
+      refreshHidden()
+      applyDim()
+      updateActionNode()
+      setHasGraph(cy.elements().nonempty())
+    }
+    if (leaving.empty()) { done(); return }
+
+    const gen = genRef.current
+    busyRef.current = true
+    leaving.stop()
+    leaving.removeClass('fade').addClass('leaving')
+    leaving.animate({ style: { opacity: 0 } }, { duration: 220 * MOTION, queue: false })
+    applyDim()
+    setTimeout(() => {
+      if (genRef.current !== gen) return
+      leaving.remove()
+      busyRef.current = false
+      done()
     }, 220 * MOTION + 30)
   }
 
@@ -1269,8 +1477,8 @@ export default function GraphView({ ontology, selectedItem, onSelectClass, onSel
     const r    = node.renderedOuterWidth() / 2
     const next = {
       uri,
-      x: Math.round(pos.x + r * 0.75),
-      y: Math.round(pos.y - r * 0.75),
+      x: Math.round(pos.x + r + 3), // 노드 오른쪽에 위아래로 놓는다
+      y: Math.round(pos.y),
       canExpand: node.data('hidden') > 0 || node.data('hiddenEdges') > 0,
       expanded:  expansionsRef.current.has(uri),
     }
@@ -1306,7 +1514,7 @@ export default function GraphView({ ontology, selectedItem, onSelectClass, onSel
   // 호버/눌림 시 노드 크기를 스프링처럼 바꾼다. 기본 크기로 돌아오면 임시 스타일을 걷어낸다.
   function scaleNode(node, k, duration, easing) {
     if (!node || node.removed() || node.hasClass('spawning') || node.hasClass('leaving')) return
-    const base = node.hasClass('more') ? MORE_SIZE : node.hasClass('focus') ? FOCUS_SIZE : NODE_SIZE
+    const base = baseSize(node)
     node.scratch('_k', k)
     node.animate(
       { style: { width: base * k, height: base * k } },
@@ -1405,19 +1613,41 @@ export default function GraphView({ ontology, selectedItem, onSelectClass, onSel
     const ont = ontologyRef.current
     if (!cy || !ont) return
 
-    const nodeCount = Object.keys(ont.classes).length
+    const classCount    = Object.keys(ont.classes).length
+    const instanceCount = showInstancesRef.current ? Object.keys(ont.instances).length : 0
+    const nodeCount = classCount + Math.min(instanceCount, FULL_INSTANCE_LIMIT)
     if (nodeCount > FULL_GRAPH_WARN_THRESHOLD && !awaitingFullGraphConfirm) {
       setAwaitingFullGraphConfirm(true)
-      showToast(`클래스가 ${nodeCount}개입니다. 한 번 더 클릭하면 모두 표시합니다`)
+      showToast(`노드가 ${nodeCount}개입니다. 한 번 더 클릭하면 표시합니다`)
       return
     }
 
     setAwaitingFullGraphConfirm(false)
-    currentView.current = { type: 'full' }
     selectedUriRef.current = null
     buildFullGraph(cy, ont)
-    showToast('전체 그래프를 표시합니다')
+    showToast(instanceCount > FULL_INSTANCE_LIMIT
+      ? `인스턴스 ${instanceCount.toLocaleString()}개 중 ${FULL_INSTANCE_LIMIT}개만 표시합니다`
+      : '전체 그래프를 표시합니다')
   }, [showToast, awaitingFullGraphConfirm]) // eslint-disable-line react-hooks/exhaustive-deps
+
+  // 인스턴스 보이기/숨기기. 지금 보고 있는 화면을 같은 기준으로 다시 그린다.
+  // 그래프를 다시 그리지 않는다. 켜면 그대로 두고(클릭할 때 펼쳐짐), 끄면 인스턴스만 걷어낸다.
+  const handleToggleInstances = () => {
+    if (busyRef.current) return
+    const next = !showInstancesRef.current
+    showInstancesRef.current = next
+    setShowInstances(next)
+    setScopeMenu(null)
+    setAwaitingFullGraphConfirm(false)
+
+    if (!cyRef.current || !ontologyRef.current) return
+    if (next) {
+      refreshHidden()
+      updateActionNode()
+    } else {
+      removeInstances()
+    }
+  }
 
   const handleSelectColor = (mode) => {
     setOpenMenu(null)
@@ -1521,6 +1751,14 @@ export default function GraphView({ ontology, selectedItem, onSelectClass, onSel
         </div>
 
         <div className="gt-group">
+          {hasInstances && (
+            <button className={`gt-row${showInstances ? ' gt-row--active' : ''}`} aria-pressed={showInstances}
+                    onClick={handleToggleInstances}
+                    title={showInstances ? '그래프에서 인스턴스 숨기기' : '그래프에 인스턴스 보이기'}>
+              <Icon name="instance" /><span className="gt-row-label">인스턴스</span>
+              <span className="gt-value">{showInstances ? 'on' : 'off'}</span>
+            </button>
+          )}
           <button className={`gt-row${awaitingFullGraphConfirm ? ' gt-row--warn' : ''}`}
                   onClick={handleFullGraph} disabled={!ontology}
                   title="모든 클래스와 관계 보기">
@@ -1592,8 +1830,10 @@ export default function GraphView({ ontology, selectedItem, onSelectClass, onSel
         <div className="graph-legend">
           <div className="legend-item"><span className="legend-dot legend-dot--focus" />선택한 Class</div>
           <div className="legend-item"><span className="legend-dot legend-dot--linked" />연결된 Class</div>
+          {hasInstances && <div className="legend-item"><span className="legend-dot legend-dot--instance" />Instance</div>}
           <div className="legend-item"><span className="legend-line" />Object Property</div>
           <div className="legend-item"><span className="legend-dashed" />SubClassOf</div>
+          {hasInstances && <div className="legend-item"><span className="legend-line legend-line--type" />type</div>}
         </div>
       </div>
     </div>
