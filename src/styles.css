@@ -491,6 +491,8 @@ body {
 
 .legend-dot--instance { background: #38BDF8; border: 1.5px solid #0284C7; }
 .legend-line.legend-line--type { border-top: 2px dotted #7CC8F0; }
+.legend-line.legend-line--data { border-top-color: #2B87BF; }
+.legend-dot.legend-dot--datatype { background: #E0F2FE; border: 1.5px solid #0369A1; border-radius: 3px; }
 
 /* 탭이 네 개면 개수는 넓을 때만 보여주고, 아주 좁으면 두 줄로 */
 .sidebar-tabs--four .sidebar-tab { padding-left: 4px; padding-right: 4px; font-size: 11px; }
