@@ -1,5 +1,6 @@
 import { useState, useMemo, useRef, useEffect } from 'react'
 import InstanceList from './InstanceList'
+import { RenameInput, RowActions, ConfirmRow, useRowEdit } from './RowEdit'
 import { getDisplayName } from '../utils/ttlParser'
 
 const TABS = [
@@ -25,7 +26,8 @@ function getAncestorPath(cls, classes, lang) {
 
 const INDENT = 18
 
-function ClassTreeNode({ cls, classes, depth, selectedUri, onSelect, expanded, onToggle, lang }) {
+function ClassTreeNode({ cls, classes, depth, selectedUri, onSelect, expanded, onToggle, lang, parentUri = null, edit, icon, iconColor }) {
+  const [renaming, setRenaming] = useState(false)
   if (depth > 30) return null
 
   const itemRef    = useRef(null)
@@ -38,12 +40,34 @@ function ClassTreeNode({ cls, classes, depth, selectedUri, onSelect, expanded, o
     if (isSelected) itemRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' })
   }, [isSelected])
 
+  const drag      = edit?.drag
+  const isDragged = drag?.uri === cls.uri
+  const canDrop   = !!drag && !isDragged && !drag.blocked.has(cls.uri) && drag.from !== cls.uri
+  const [over, setOver] = useState(false)
+  const confirming = edit?.confirmUri === cls.uri
+  const startRename = () => { if (edit.renameBlocked) { edit.onRenameBlocked(); return } setRenaming(true) }
+
+  const dragProps = edit ? {
+    draggable: !confirming && !renaming,
+    onDragStart: e => {
+      e.dataTransfer.effectAllowed = 'move'
+      e.dataTransfer.setData('text/plain', cls.uri)
+      edit.onDragStart(cls.uri, parentUri)
+    },
+    onDragEnd: () => { setOver(false); edit.onDragEnd() },
+    onDragOver: e => { if (canDrop) { e.preventDefault(); e.dataTransfer.dropEffect = 'move' } },
+    onDragEnter: () => { if (canDrop) setOver(true) },
+    onDragLeave: e => { if (!e.currentTarget.contains(e.relatedTarget)) setOver(false) },
+    onDrop: e => { if (!canDrop) return; e.preventDefault(); setOver(false); edit.onDrop(cls.uri) },
+  } : {}
+
   return (
     <div>
       <div
         ref={itemRef}
-        className={`list-item${isSelected ? ' selected' : ''}`}
+        className={`list-item${isSelected ? ' selected' : ''}${isDragged ? ' dragging' : ''}${drag && canDrop ? ' drop-ok' : ''}${over ? ' drop-over' : ''}`}
         style={{ paddingLeft: 8 + depth * INDENT }}
+        {...dragProps}
         onClick={() => onSelect(cls.uri)}
         onKeyDown={e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); onSelect(cls.uri) } }}
         tabIndex={0}
@@ -67,10 +91,38 @@ function ClassTreeNode({ cls, classes, depth, selectedUri, onSelect, expanded, o
         ) : (
           <span className="tree-toggle-placeholder" />
         )}
-        <span className="tree-class-dot" />
-        <span className="list-item-label">{getDisplayName(cls, lang)}</span>
+        {icon ? <span className="list-item-prop-icon" style={{ color: iconColor }}>{icon}</span> : <span className="tree-class-dot" />}
+        {renaming ? (
+          <RenameInput initial={getDisplayName(cls, lang)} onSave={v => edit.onRename(cls.uri, v)} onClose={() => setRenaming(false)} />
+        ) : (
+          <span className="list-item-label"
+                onDoubleClick={edit ? (e => { e.stopPropagation(); startRename() }) : undefined}>
+            {getDisplayName(cls, lang)}
+          </span>
+        )}
         {hasChildren && <span className="list-item-count">{childUris.length}</span>}
+        {edit && !drag && !renaming && (
+          <span className="tree-actions">
+            <button type="button" className="tree-action" title="이름 수정" aria-label="이름 수정"
+                    onClick={e => { e.stopPropagation(); startRename() }}>✎</button>
+            <button type="button" className="tree-action" title="하위 Class 추가" aria-label="하위 Class 추가"
+                    onClick={e => { e.stopPropagation(); edit.onAddSub(cls.uri) }}>＋</button>
+            <button type="button" className="tree-action tree-action--danger" title="삭제" aria-label="삭제"
+                    onClick={e => { e.stopPropagation(); edit.onAskDelete(cls.uri) }}>✕</button>
+          </span>
+        )}
       </div>
+
+      {confirming && (
+        <div className="tree-confirm" style={{ paddingLeft: 8 + depth * INDENT }}>
+          <span className="tree-confirm-msg">
+            “{getDisplayName(cls, lang)}” 삭제?
+            {edit.orphaned > 0 && <> 인스턴스 {edit.orphaned.toLocaleString()}개가 Class를 잃습니다.</>}
+          </span>
+          <button type="button" className="tree-confirm-btn tree-confirm-btn--danger" onClick={() => edit.onConfirmDelete(cls.uri)}>삭제</button>
+          <button type="button" className="tree-confirm-btn" onClick={() => edit.onAskDelete(null)}>취소</button>
+        </div>
+      )}
 
       {isExpanded && hasChildren && (
         <div className="tree-children" style={{ '--guide-x': `${18 + depth * INDENT}px` }}>
@@ -88,9 +140,40 @@ function ClassTreeNode({ cls, classes, depth, selectedUri, onSelect, expanded, o
                 expanded={expanded}
                 onToggle={onToggle}
                 lang={lang}
+                parentUri={cls.uri}
+                edit={edit}
+                icon={icon}
+                iconColor={iconColor}
               />
             ))}
         </div>
+      )}
+    </div>
+  )
+}
+
+function PropRow({ prop, type, selected, lang, onSelect, icon, color, edit }) {
+  const row = useRowEdit({ blocked: edit?.renameBlocked, onBlocked: edit?.onRenameBlocked })
+  const name = getDisplayName(prop, lang)
+  return (
+    <div>
+      <div
+        className={`list-item${selected ? ' selected' : ''}`}
+        style={{ paddingLeft: 8 }}
+        onClick={() => onSelect(prop.uri, type)}
+        onKeyDown={e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); onSelect(prop.uri, type) } }}
+        tabIndex={0}
+        title={prop.uri}
+      >
+        <span className="list-item-prop-icon" style={{ color }}>{icon}</span>
+        {row.renaming
+          ? <RenameInput initial={name} onSave={v => edit.onRename(prop.uri, type, v)} onClose={row.stopRename} />
+          : <span className="list-item-label" onDoubleClick={edit ? (e => { e.stopPropagation(); row.startRename() }) : undefined}>{name}</span>}
+        {edit && !row.renaming && <RowActions onRename={row.startRename} onDelete={row.askDelete} />}
+      </div>
+      {row.confirming && (
+        <ConfirmRow name={name} indent={8}
+                    onConfirm={() => { row.cancelDelete(); edit.onDelete(prop.uri, type) }} onCancel={row.cancelDelete} />
       )}
     </div>
   )
@@ -105,7 +188,10 @@ const ADD_LABELS = {
   instance:       'Instance 추가',
 }
 
-export default function Sidebar({ ontology, selectedItem, onSelectClass, onSelectProperty, lang, onAdd, onSelectInstance }) {
+export default function Sidebar({ ontology, selectedItem, onSelectClass, onSelectProperty, lang, onAdd, onSelectInstance, onAddSub, onMoveClass, onRenameClass, onRenameBlocked, onRenameProperty, onRenameInstance, onDeleteItem }) {
+  const [drag, setDrag]           = useState(null)   // { uri, from, blocked:Set }
+  const [rootOver, setRootOver]   = useState(false)
+  const [confirmUri, setConfirmUri] = useState(null)
   const [activeTab, setActiveTab]     = useState('classes')
   const [query, setQuery]             = useState('')
   const [expanded, setExpanded]       = useState(new Set())
@@ -141,12 +227,59 @@ export default function Sidebar({ ontology, selectedItem, onSelectClass, onSelec
 
   const q = query.toLowerCase().trim()
 
-  const rootClasses = useMemo(() => {
-    if (!ontology) return []
-    return Object.values(ontology.classes)
-      .filter(cls => cls.superClasses.every(sup => !ontology.classes[sup]))
+  // 속성·인스턴스 행의 이름 수정·삭제(편집 모드에서만)
+  const rowEdit = onRenameProperty ? {
+    renameBlocked: lang === 'en', onRenameBlocked,
+    onRename: onRenameProperty, onDelete: onDeleteItem,
+  } : null
+
+  // 지금 탭의 트리 항목들. 속성은 superProps 를 Class 와 같은 모양(superClasses/subClasses)으로 맞춰 같은 트리 컴포넌트를 쓴다.
+  const kind = activeTab === 'objProps' ? 'objectProperty' : activeTab === 'dataProps' ? 'dataProperty' : 'class'
+  const treeMap = useMemo(() => {
+    if (!ontology) return {}
+    if (kind === 'class') return ontology.classes
+    const props = kind === 'objectProperty' ? ontology.objectProperties : ontology.dataProperties
+    const out = {}
+    Object.values(props).forEach(p => {
+      out[p.uri] = { ...p, superClasses: (p.superProps ?? []).filter(u => props[u]), subClasses: [] }
+    })
+    Object.values(out).forEach(p => p.superClasses.forEach(sup => out[sup].subClasses.push(p.uri)))
+    return out
+  }, [ontology, kind])
+
+  // 트리 편집(편집 모드에서만): 하위 추가·삭제·드래그로 위치 이동·이름 수정
+  const edit = useMemo(() => {
+    if (!ontology || !onMoveClass) return null
+    const descendants = (uri) => {
+      const seen = new Set([uri]); const stack = [uri]
+      while (stack.length) for (const x of treeMap[stack.pop()]?.subClasses ?? []) if (!seen.has(x)) { seen.add(x); stack.push(x) }
+      return seen
+    }
+    const classes = ontology.classes
+    const orphaned = kind === 'class' && confirmUri && classes[confirmUri]
+      ? (ontology.instancesOf[confirmUri] ?? []).filter(u => ontology.instances[u].types.every(t => t === confirmUri || !classes[t])).length
+      : 0
+    return {
+      drag, confirmUri, orphaned, renameBlocked: lang === 'en', onRenameBlocked,
+      onAddSub: uri => onAddSub(uri, kind),
+      onRename: kind === 'class' ? onRenameClass : (uri, v) => onRenameProperty(uri, kind, v),
+      onAskDelete: setConfirmUri,
+      onConfirmDelete: uri => { setConfirmUri(null); onDeleteItem(uri, kind) },
+      onDragStart: (uri, from) => {
+        const blocked = descendants(uri)          // 자기 자신과 모든 하위 항목: 순환 방지
+        setConfirmUri(null)
+        setTimeout(() => setDrag({ uri, from, blocked }), 0)  // 드래그 시작 직후에 DOM을 바꾸면 브라우저가 드래그를 취소한다
+      },
+      onDragEnd: () => { setDrag(null); setRootOver(false) },
+      onDrop: (to) => { if (drag) onMoveClass(drag.uri, drag.from, to, kind); setDrag(null); setRootOver(false) },
+    }
+  }, [ontology, treeMap, kind, onMoveClass, onAddSub, onDeleteItem, onRenameClass, onRenameProperty, onRenameBlocked, lang, drag, confirmUri])
+
+  const rootClasses = useMemo(() => (
+    Object.values(treeMap)
+      .filter(cls => cls.superClasses.every(sup => !treeMap[sup]))
       .sort((a, b) => getDisplayName(a, lang).localeCompare(getDisplayName(b, lang)))
-  }, [ontology, lang])
+  ), [treeMap, lang])
 
   const flatFiltered = useMemo(() => {
     if (!ontology || !q) return null
@@ -208,6 +341,43 @@ export default function Sidebar({ ontology, selectedItem, onSelectClass, onSelec
   useEffect(() => {
     if (activeTab === 'instances' && !showInstTab) setActiveTab('classes')
   }, [activeTab, showInstTab])
+
+  const renderTree = () => {
+    const isProp = kind !== 'class'
+    const noun = isProp ? '속성' : 'Class'
+    return (
+      <>
+        {rootClasses.map(cls => (
+          <ClassTreeNode
+            key={cls.uri}
+            cls={cls}
+            classes={treeMap}
+            depth={0}
+            selectedUri={isProp && selectedType !== kind ? null : selectedUri}
+            onSelect={isProp ? (uri => onSelectProperty(uri, kind)) : onSelectClass}
+            expanded={expanded}
+            onToggle={onToggle}
+            lang={lang}
+            edit={edit}
+            icon={isProp ? (kind === 'objectProperty' ? '→' : '#') : undefined}
+            iconColor={isProp ? (kind === 'objectProperty' ? 'var(--obj-fg)' : 'var(--data-fg)') : undefined}
+          />
+        ))}
+        {edit && drag && drag.from !== null && (
+          <div
+            className={`tree-root-drop${rootOver ? ' drop-over' : ''}`}
+            onDragOver={e => { e.preventDefault(); e.dataTransfer.dropEffect = 'move' }}
+            onDragEnter={() => setRootOver(true)}
+            onDragLeave={e => { if (!e.currentTarget.contains(e.relatedTarget)) setRootOver(false) }}
+            onDrop={e => { e.preventDefault(); edit.onDrop(null) }}
+          >
+            <svg width="14" height="14" viewBox="0 0 14 14" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M7 11V3M3.5 6.5L7 3l3.5 3.5" /></svg>
+            최상위로 이동
+          </div>
+        )}
+      </>
+    )
+  }
 
   return (
     <div className="sidebar">
@@ -278,57 +448,27 @@ export default function Sidebar({ ontology, selectedItem, onSelectClass, onSelec
               })
             : rootClasses.length === 0
               ? <div className="sidebar-empty">클래스 없음</div>
-              : rootClasses.map(cls => (
-                  <ClassTreeNode
-                    key={cls.uri}
-                    cls={cls}
-                    classes={ontology.classes}
-                    depth={0}
-                    selectedUri={selectedUri}
-                    onSelect={onSelectClass}
-                    expanded={expanded}
-                    onToggle={onToggle}
-                    lang={lang}
-                  />
-                ))
+              : renderTree()
         )}
 
         {ontology && activeTab === 'objProps' && (
           filteredProps.length === 0
             ? <div className="sidebar-empty">검색 결과 없음</div>
-            : filteredProps.map(prop => (
-                <div
-                  key={prop.uri}
-                  className={`list-item${selectedType === 'objectProperty' && selectedUri === prop.uri ? ' selected' : ''}`}
-                  style={{ paddingLeft: 8 }}
-                  onClick={() => onSelectProperty(prop.uri, 'objectProperty')}
-                  onKeyDown={e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); onSelectProperty(prop.uri, 'objectProperty') } }}
-                  tabIndex={0}
-                  title={prop.uri}
-                >
-                  <span className="list-item-prop-icon" style={{ color: 'var(--obj-fg)' }}>→</span>
-                  <span className="list-item-label">{getDisplayName(prop, lang)}</span>
-                </div>
-              ))
+            : q ? filteredProps.map(prop => (
+                <PropRow key={prop.uri} prop={prop} type="objectProperty" lang={lang} edit={rowEdit}
+                         selected={selectedType === 'objectProperty' && selectedUri === prop.uri}
+                         onSelect={onSelectProperty} icon="→" color="var(--obj-fg)" />
+              )) : renderTree()
         )}
 
         {ontology && activeTab === 'dataProps' && (
           filteredProps.length === 0
             ? <div className="sidebar-empty">검색 결과 없음</div>
-            : filteredProps.map(prop => (
-                <div
-                  key={prop.uri}
-                  className={`list-item${selectedType === 'dataProperty' && selectedUri === prop.uri ? ' selected' : ''}`}
-                  style={{ paddingLeft: 8 }}
-                  onClick={() => onSelectProperty(prop.uri, 'dataProperty')}
-                  onKeyDown={e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); onSelectProperty(prop.uri, 'dataProperty') } }}
-                  tabIndex={0}
-                  title={prop.uri}
-                >
-                  <span className="list-item-prop-icon" style={{ color: 'var(--data-fg)' }}>#</span>
-                  <span className="list-item-label">{getDisplayName(prop, lang)}</span>
-                </div>
-              ))
+            : q ? filteredProps.map(prop => (
+                <PropRow key={prop.uri} prop={prop} type="dataProperty" lang={lang} edit={rowEdit}
+                         selected={selectedType === 'dataProperty' && selectedUri === prop.uri}
+                         onSelect={onSelectProperty} icon="#" color="var(--data-fg)" />
+              )) : renderTree()
         )}
 
         {!hasInstances && activeTab === 'instances' && (
@@ -337,7 +477,8 @@ export default function Sidebar({ ontology, selectedItem, onSelectClass, onSelec
 
         {hasInstances && activeTab === 'instances' && (
           <InstanceList ontology={ontology} query={q} lang={lang}
-                        selectedUri={selectedType === 'instance' ? selectedUri : null} onSelect={onSelectInstance} />
+                        selectedUri={selectedType === 'instance' ? selectedUri : null} onSelect={onSelectInstance}
+                        edit={onRenameInstance ? { ...rowEdit, onRename: onRenameInstance } : null} />
         )}
 
         <div style={{ height: 8 }} />

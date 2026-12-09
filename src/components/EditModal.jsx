@@ -147,7 +147,7 @@ function SingleSelect({ items, value, onChange, placeholder }) {
   )
 }
 
-export default function EditModal({ mode = 'add', type, uri, defaultClass, ontology, lang, onSubmit, onClose }) {
+export default function EditModal({ mode = 'add', type, uri, defaultClass, defaultSuper, ontology, lang, onSubmit, onClose }) {
   const isEdit = mode === 'edit'
 
   const customPrefixes = Object.entries(ontology.prefixes)
@@ -169,8 +169,9 @@ export default function EditModal({ mode = 'add', type, uri, defaultClass, ontol
   const [commentEn, setCommentEn]   = useState(getComment('en'))
   const [commentKo, setCommentKo]   = useState(getComment('ko'))
   const [superClasses, setSuperClasses] = useState(
-    type === 'class' ? (initialItem?.superClasses ?? []) : []
+    type === 'class' ? (initialItem?.superClasses ?? (defaultSuper ? [defaultSuper] : [])) : []
   )
+  const [superProps, setSuperProps] = useState(defaultSuper && type !== 'class' ? [defaultSuper] : [])
   const [instTypes, setInstTypes] = useState(defaultClass ? [defaultClass] : [])
   const [domains, setDomains] = useState(
     (type === 'objectProperty' || type === 'dataProperty') ? (initialItem?.domains ?? []) : []
@@ -226,6 +227,13 @@ export default function EditModal({ mode = 'add', type, uri, defaultClass, ontol
     [ontology, lang]
   )
 
+  const dataPropItems = useMemo(() =>
+    Object.values(ontology.dataProperties)
+      .map(p => ({ uri: p.uri, label: getDisplayName(p, lang) }))
+      .sort((a, b) => a.label.localeCompare(b.label)),
+    [ontology, lang]
+  )
+
   const objPropItems = useMemo(() =>
     Object.values(ontology.objectProperties)
       .map(p => ({ uri: p.uri, label: getDisplayName(p, lang) }))
@@ -272,9 +280,9 @@ export default function EditModal({ mode = 'add', type, uri, defaultClass, ontol
     } else if (type === 'class') {
       onSubmit({ uri: generatedUri, labels, comments, superClasses })
     } else if (type === 'objectProperty') {
-      onSubmit({ uri: generatedUri, labels, comments, domains, ranges: objRanges, inverseOf: inverseOf ? [inverseOf] : [], characteristics })
+      onSubmit({ uri: generatedUri, labels, comments, domains, ranges: objRanges, inverseOf: inverseOf ? [inverseOf] : [], characteristics, superProps })
     } else if (type === 'dataProperty') {
-      onSubmit({ uri: generatedUri, labels, comments, domains, ranges: dataRanges })
+      onSubmit({ uri: generatedUri, labels, comments, domains, ranges: dataRanges, superProps })
     }
   }
 
@@ -385,6 +393,10 @@ export default function EditModal({ mode = 'add', type, uri, defaultClass, ontol
                 </div>
               </div>
               <div className="form-row">
+                <label className="form-label">SuperProperty</label>
+                <ChipSelect items={objPropItems} value={superProps} onChange={setSuperProps} placeholder="Object Property 검색..." />
+              </div>
+              <div className="form-row">
                 <label className="form-label">InverseOf</label>
                 <SingleSelect items={objPropItems} value={inverseOf} onChange={setInverseOf} placeholder="Object Property 검색..." />
               </div>
@@ -404,6 +416,11 @@ export default function EditModal({ mode = 'add', type, uri, defaultClass, ontol
 
           {/* Data Property */}
           {type === 'dataProperty' && (
+            <>
+            <div className="form-row">
+              <label className="form-label">SuperProperty</label>
+              <ChipSelect items={dataPropItems} value={superProps} onChange={setSuperProps} placeholder="Data Property 검색..." />
+            </div>
             <div className="form-row form-row--2col">
               <div className="form-field">
                 <label className="form-label">Domain</label>
@@ -414,6 +431,7 @@ export default function EditModal({ mode = 'add', type, uri, defaultClass, ontol
                 <ChipSelect items={XSD_TYPES} value={dataRanges} onChange={setDataRanges} placeholder="xsd:string, ..." />
               </div>
             </div>
+            </>
           )}
 
           {error && <div className="form-error">{error}</div>}

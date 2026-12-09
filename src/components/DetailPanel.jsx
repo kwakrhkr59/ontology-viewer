@@ -200,7 +200,7 @@ export default function DetailPanel({ ontology, selectedItem, onSelectClass, onS
           {editing ? (
             <InstanceTextEditor ontology={ontology} uri={uri} onChange={onUpdateInstance} />
           ) : comments.length > 0 && (
-            <Section title="설명">
+            <Section title="Description">
               {comments.map((c, i) => <p key={i} className="detail-comment">{c}</p>)}
             </Section>
           )}
@@ -281,7 +281,7 @@ export default function DetailPanel({ ontology, selectedItem, onSelectClass, onS
           ) : (
             <>
               {comments.length > 0 && (
-                <Section title="설명">
+                <Section title="Description">
                   {comments.map((c, i) => <p key={i} className="detail-comment">{c}</p>)}
                 </Section>
               )}
@@ -333,7 +333,7 @@ export default function DetailPanel({ ontology, selectedItem, onSelectClass, onS
 
           {!members.length && !cls.superClasses.length && !cls.subClasses.length &&
            !cls.outObjProps.length && !cls.inObjProps.length && !cls.dataProps.length && (
-            <Section title="관계">
+            <Section title="Relation">
               <p className="detail-comment">연결된 관계나 속성이 없습니다.</p>
             </Section>
           )}
@@ -359,12 +359,12 @@ export default function DetailPanel({ ontology, selectedItem, onSelectClass, onS
         ) : (
           <>
         {comments.length > 0 && (
-          <Section title="설명">
+          <Section title="Description">
             {comments.map((c, i) => <p key={i} className="detail-comment">{c}</p>)}
           </Section>
         )}
 
-        <Section title="관계">
+        <Section title="Relation">
           <div className="flow">
             <div className="flow-end">
               <span className="flow-label">Domain</span>
@@ -377,6 +377,26 @@ export default function DetailPanel({ ontology, selectedItem, onSelectClass, onS
             </div>
           </div>
         </Section>
+
+        {(() => {
+          const map  = isObj ? ontology.objectProperties : ontology.dataProperties
+          const sups = (prop.superProps ?? []).filter(u => map[u])
+          const subs = Object.values(map).filter(p => (p.superProps ?? []).includes(uri)).map(p => p.uri)
+          const list = (uris) => (
+            <div className="detail-props" style={{ display: "flex", flexWrap: "wrap", gap: 6 }}>
+              {uris.map(u => (
+                <button key={u} className={`detail-prop detail-prop--${isObj ? 'obj' : 'data'}`}
+                        onClick={() => onSelectProperty(u, type)} title={u}>{getDisplayName(map[u], lang)}</button>
+              ))}
+            </div>
+          )
+          return (
+            <>
+              {sups.length > 0 && <Section title="SuperProperty">{list(sups)}</Section>}
+              {subs.length > 0 && <Section title="SubProperty" count={subs.length}>{list(subs)}</Section>}
+            </>
+          )
+        })()}
 
         {isObj && prop.characteristics.length > 0 && (
           <Section title="Characteristics">

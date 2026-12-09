@@ -1,7 +1,8 @@
 import { useState, useCallback, useRef, useMemo, useEffect } from 'react'
 import { parseTTLText, getAvailableLangs } from './utils/ttlParser'
 import { serializeToTTL } from './utils/ttlSerializer'
-import { applyInstanceEdit, createInstance, removeInstance, setInstanceTypes } from './utils/instanceEdit'
+import { relabel } from './components/RowEdit'
+import { applyInstanceEdit, editModel, createInstance, removeInstance, setInstanceTypes } from './utils/instanceEdit'
 import Header from './components/Header'
 import Sidebar from './components/Sidebar'
 import DetailPanel from './components/DetailPanel'
@@ -263,21 +264,26 @@ export default function App() {
   }, [handleFileLoad, showToast])
 
   // ── Drag & Drop ───────────────────────────────────────────
+  const hasFiles = (e) => Array.from(e.dataTransfer?.types ?? []).includes('Files')
+
   const handleDragEnter = useCallback((e) => {
+    if (!hasFiles(e)) return
     e.preventDefault()
     dragCounter.current++
     if (dragCounter.current === 1) setIsDragging(true)
   }, [])
 
   const handleDragLeave = useCallback((e) => {
+    if (!hasFiles(e)) return
     e.preventDefault()
     dragCounter.current--
     if (dragCounter.current === 0) setIsDragging(false)
   }, [])
 
-  const handleDragOver  = useCallback((e) => { e.preventDefault() }, [])
+  const handleDragOver  = useCallback((e) => { if (hasFiles(e)) e.preventDefault() }, [])
 
   const handleDrop = useCallback((e) => {
+    if (!hasFiles(e)) return
     e.preventDefault()
     dragCounter.current = 0
     setIsDragging(false)
@@ -336,6 +342,7 @@ export default function App() {
         ranges: data.ranges,
         inverseOf: data.inverseOf,
         characteristics: data.characteristics,
+        superProps: data.superProps ?? [],
       }
       data.domains.forEach(d => { if (next.classes[d]) next.classes[d].outObjProps.push(data.uri) })
       data.ranges.forEach(r  => { if (next.classes[r]) next.classes[r].inObjProps.push(data.uri) })
@@ -354,6 +361,7 @@ export default function App() {
         comments: data.comments,
         domains: data.domains,
         ranges: data.ranges,
+        superProps: data.superProps ?? [],
       }
       data.domains.forEach(d => { if (next.classes[d]) next.classes[d].dataProps.push(data.uri) })
       return next
@@ -399,6 +407,7 @@ export default function App() {
           })
         }
         delete next.objectProperties[uri]
+        Object.values(next.objectProperties).forEach(p => { p.superProps = (p.superProps ?? []).filter(u => u !== uri) })
 
       } else if (type === 'dataProperty') {
         const prop = next.dataProperties[uri]
@@ -408,6 +417,7 @@ export default function App() {
           })
         }
         delete next.dataProperties[uri]
+        Object.values(next.dataProperties).forEach(p => { p.superProps = (p.superProps ?? []).filter(u => u !== uri) })
       }
 
       return next
@@ -458,6 +468,7 @@ export default function App() {
       prop.labels          = data.labels
       prop.comments        = data.comments
       prop.inverseOf       = data.inverseOf
+      prop.superProps      = data.superProps ?? prop.superProps ?? []
       prop.characteristics = data.characteristics
       prop.domains.forEach(d => {
         if (next.classes[d]) next.classes[d].outObjProps = next.classes[d].outObjProps.filter(u => u !== uri)
@@ -492,11 +503,56 @@ export default function App() {
       })
       prop.domains = data.domains
       prop.ranges  = data.ranges
+      prop.superProps = data.superProps ?? prop.superProps ?? []
       return next
     })
   }, [showToast])
 
-  const handleAdd = useCallback((type) => {
+  // 드래그로 Class의 위치를 옮긴다. fromParent 자리만 toParent로 바꾼다(null이면 최상위).
+  const moveClass = useCallback((uri, fromParent, toParent, kind = 'class') => {
+    const item = kind === 'class' ? ontology?.classes[uri]
+      : kind === 'objectProperty' ? ontology?.objectProperties[uri] : ontology?.dataProperties[uri]
+    if (!item) return
+    const current = kind === 'class' ? item.superClasses : (item.superProps ?? [])
+    const kept = current.filter(s => s !== fromParent && s !== toParent)
+    const hadFrom = fromParent && current.includes(fromParent)
+    let supers
+    if (toParent === null) supers = kept
+    else if (hadFrom) supers = current.map(s => s === fromParent ? toParent : s).filter((s, i, a) => a.indexOf(s) === i)
+    else supers = [...kept, toParent]
+    if (kind === 'class') updateClass(uri, { labels: item.labels, comments: item.comments, superClasses: supers })
+    else if (kind === 'objectProperty') updateObjectProperty(uri, { ...item, superProps: supers })
+    else updateDataProperty(uri, { ...item, superProps: supers })
+    const noun = kind === 'class' ? 'Class' : 'Property'
+    showToast(toParent === null ? `최상위 ${noun}로 옮겼습니다` : `${noun} 위치를 옮겼습니다`)
+  }, [ontology, updateClass, updateObjectProperty, updateDataProperty, showToast])
+
+  // 사이드바에서 이름만 빠르게 고친다. 지금 보고 있는 언어의 이름을 바꾼다.
+  const renameClass = useCallback((uri, name) => {
+    const cls = ontology?.classes[uri]
+    const value = name.trim()
+    if (!cls || !value) return
+    updateClass(uri, { labels: relabel(cls.labels, lang, value), comments: cls.comments, superClasses: cls.superClasses })
+  }, [ontology, lang, updateClass])
+
+  const renameProperty = useCallback((uri, type, name) => {
+    const value = name.trim()
+    const prop = (type === 'objectProperty' ? ontology?.objectProperties : ontology?.dataProperties)?.[uri]
+    if (!prop || !value) return
+    const data = { ...prop, labels: relabel(prop.labels, lang, value) }
+    if (type === 'objectProperty') updateObjectProperty(uri, data)
+    else updateDataProperty(uri, data)
+  }, [ontology, lang, updateObjectProperty, updateDataProperty])
+
+  const renameInstance = useCallback((uri, name) => {
+    const value = name.trim()
+    const inst = ontology?.instances[uri]
+    if (!inst || !value) return
+    const model = editModel(inst)
+    updateInstance(uri, { ...model, labels: relabel(model.labels, lang, value) })
+  }, [ontology, lang, updateInstance])
+
+  const handleAdd = useCallback((type, opts) => {
     // 인스턴스는 지금 고른 Class(또는 고른 인스턴스의 Class)를 기본값으로 한다.
     let defaultClass
     if (type === 'instance' && selectedItem) {
@@ -504,7 +560,7 @@ export default function App() {
         : selectedItem.type === 'instance' ? ontology?.instances[selectedItem.uri]?.types.find(t => ontology.classes[t])
         : undefined
     }
-    setEditModal({ mode: 'add', type, defaultClass })
+    setEditModal({ mode: 'add', type, defaultClass, defaultSuper: opts?.superClass })
   }, [selectedItem, ontology])
 
   // 패널 안에서 Class·속성을 바로 고친다.
@@ -598,6 +654,13 @@ export default function App() {
           onSelectProperty={handleSelectProperty}
           lang={lang}
           onAdd={editMode ? handleAdd : undefined}
+          onAddSub={editMode ? ((uri, kind = 'class') => handleAdd(kind, { superClass: uri })) : undefined}
+          onMoveClass={editMode ? moveClass : undefined}
+          onRenameClass={editMode ? renameClass : undefined}
+          onRenameProperty={editMode ? renameProperty : undefined}
+          onRenameInstance={editMode ? renameInstance : undefined}
+          onDeleteItem={editMode ? deleteItem : undefined}
+          onRenameBlocked={() => showToast('English(en) 표시에서는 URI 이름이 보입니다. 언어를 바꾼 뒤 수정하거나 오른쪽 패널에서 수정하세요')}
           onSelectInstance={handleSelectInstance}
         />
 
@@ -658,6 +721,7 @@ export default function App() {
           type={editModal.type}
           uri={editModal.uri}
           defaultClass={editModal.defaultClass}
+          defaultSuper={editModal.defaultSuper}
           ontology={ontology}
           lang={lang}
           onSubmit={handleModalSubmit}

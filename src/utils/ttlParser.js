@@ -7,6 +7,7 @@ const R = {
   label:       'http://www.w3.org/2000/01/rdf-schema#label',
   comment:     'http://www.w3.org/2000/01/rdf-schema#comment',
   subClassOf:  'http://www.w3.org/2000/01/rdf-schema#subClassOf',
+  subPropertyOf: 'http://www.w3.org/2000/01/rdf-schema#subPropertyOf',
   domain:      'http://www.w3.org/2000/01/rdf-schema#domain',
   range:       'http://www.w3.org/2000/01/rdf-schema#range',
   Class:       'http://www.w3.org/2002/07/owl#Class',
@@ -171,6 +172,7 @@ export function parseTTLText(text) {
       rangeUnions,
       inverseOf:       vals(uri, R.inverseOf),
       characteristics: chars,
+      superProps:      [],
     }
     domains.forEach(d => { if (classes[d]) classes[d].outObjProps.push(uri) })
     ranges.forEach(r  => { if (classes[r]) classes[r].inObjProps.push(uri) })
@@ -191,9 +193,19 @@ export function parseTTLText(text) {
       ranges,
       domainUnions,
       rangeUnions,
+      superProps: [],
     }
     domains.forEach(d => { if (classes[d]) classes[d].dataProps.push(uri) })
   })
+
+  // rdfs:subPropertyOf: 같은 종류의 속성끼리만 계층으로 다룬다. (그 밖의 것은 원문 그대로 보존)
+  for (const map of [objectProperties, dataProperties]) {
+    Object.values(map).forEach(p => {
+      p.superProps = store.getQuads(p.uri, R.subPropertyOf, null, null)
+        .filter(q => q.object.termType === 'NamedNode' && map[q.object.value] && q.object.value !== p.uri)
+        .map(q => q.object.value)
+    })
+  }
 
   // ── Annotation Properties ─────────────────────────────────
   const annotationProperties = {}
@@ -273,6 +285,8 @@ export function parseTTLText(text) {
     const text = pred === R.label || pred === R.comment
     const target = (pred === R.domain || pred === R.range) && (named || unionNodes.has(o))
     if (classes[s] && (text || (pred === R.subClassOf && named) || (pred === R.type && o === R.Class))) return true
+    if (pred === R.subPropertyOf && named &&
+        ((objectProperties[s] && objectProperties[o]) || (dataProperties[s] && dataProperties[o])) && s !== o) return true
     if (objectProperties[s] && (text || target || (pred === R.inverseOf && named) ||
         (pred === R.type && (o === R.ObjProp || CHARACTERISTIC_TYPES.has(o))))) return true
     if (dataProperties[s] && (text || target || (pred === R.type && o === R.DataProp))) return true
