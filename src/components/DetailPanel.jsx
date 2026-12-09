@@ -1,6 +1,6 @@
 import { useState } from 'react'
 import { getDisplayName, getComments, shorten, localName } from '../utils/ttlParser'
-import { InstanceTextEditor, InstanceDataEditor } from './InstanceEditor'
+import { InstanceTextEditor, InstanceDataEditor, InstanceClassEditor } from './InstanceEditor'
 
 function copyToClipboard(text, showToast) {
   navigator.clipboard.writeText(text).then(() => showToast('URI를 복사했습니다'))
@@ -174,7 +174,7 @@ function Header({ type, kind, label, uri, showToast, onEdit, onDelete, onClose }
   )
 }
 
-export default function DetailPanel({ ontology, selectedItem, onSelectClass, onSelectProperty, onSelectInstance, showToast, lang, onDelete, onEdit, onClose, onUpdateInstance }) {
+export default function DetailPanel({ ontology, selectedItem, onSelectClass, onSelectProperty, onSelectInstance, showToast, lang, onDelete, onEdit, onClose, onUpdateInstance, onUpdateTypes }) {
   if (!ontology || !selectedItem) return null
 
   const { type, uri } = selectedItem
@@ -192,7 +192,8 @@ export default function DetailPanel({ ontology, selectedItem, onSelectClass, onS
       <div className="detail-panel">
         <div className="detail-content" key={uri}>
           <Header type="instance" kind="Instance" label={getDisplayName(inst, lang)} uri={uri}
-                  showToast={showToast} onClose={onClose} />
+                  showToast={showToast} onClose={onClose}
+                  onDelete={onDelete && (() => onDelete(uri, 'instance'))} />
 
           {editing ? (
             <InstanceTextEditor ontology={ontology} uri={uri} onChange={onUpdateInstance} />
@@ -202,9 +203,13 @@ export default function DetailPanel({ ontology, selectedItem, onSelectClass, onS
             </Section>
           )}
 
-          <Section title="Class">
-            <TargetList uris={types} {...links} />
-          </Section>
+          {editing ? (
+            <InstanceClassEditor ontology={ontology} uri={uri} lang={lang} onChange={onUpdateTypes} />
+          ) : (
+            <Section title="Class">
+              <TargetList uris={types} {...links} />
+            </Section>
+          )}
 
           {editing && (
             <InstanceDataEditor ontology={ontology} uri={uri} lang={lang} onChange={onUpdateInstance}

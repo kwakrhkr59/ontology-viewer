@@ -757,14 +757,43 @@ export default function GraphView({ ontology, selectedItem, onSelectClass, onSel
     const cy  = cyRef.current
     const ont = ontologyRef.current
     if (!cy || !ont) return
+    // 지워진 인스턴스는 선과 함께 서서히 사라지게 한다.
+    const gone = cy.nodes('.instance').filter(n => !ont.instances[n.id()])
+    if (gone.nonempty()) {
+      const leaving = gone.union(gone.connectedEdges())
+      leaving.forEach(el => { ownersRef.current.delete(el.id()); expansionsRef.current.forEach(ids => ids.delete(el.id())) })
+      if (gone.some(n => n.id() === selectedUriRef.current)) selectedUriRef.current = null
+      leaving.stop().addClass('leaving').animate({ style: { opacity: 0 } }, {
+        duration: 220 * MOTION, queue: false,
+        complete: () => { if (!cy.destroyed()) { leaving.remove(); refreshHidden(); applyDim(); updateActionNode(); setHasGraph(cy.elements().nonempty()) } },
+      })
+    }
     cy.batch(() => {
-      cy.nodes('.instance').forEach(n => {
+      cy.nodes('.instance').not('.leaving').forEach(n => {
         if (!ont.instances[n.id()]) return
         const { label } = makeNodeData(n.id(), ont)
         if (n.data('label') !== label) n.data('label', label)
       })
+      // Class 소속이 바뀌면 type 선도 맞춘다.
+      cy.edges().filter(e => e.id().startsWith('ty_') && !e.hasClass('leaving')).forEach(e => {
+        const inst = ont.instances[e.data('source')]
+        if (inst && !inst.types.includes(e.data('target'))) {
+          ownersRef.current.delete(e.id())
+          expansionsRef.current.forEach(ids => ids.delete(e.id()))
+          e.remove()
+        }
+      })
+      cy.nodes('.instance').not('.leaving').forEach(n => {
+        ;(ont.instances[n.id()]?.types ?? []).forEach(t => {
+          const edge = typeEdge(n.id(), t)
+          if (cy.getElementById(t).nonempty() && cy.getElementById(edge.data.id).empty()) {
+            cy.add(edge)
+            ownersRef.current.set(edge.data.id, new Set([BASE_OWNER]))
+          }
+        })
+      })
       // 없어진 관계의 선은 지우고
-      cy.edges().filter(e => e.id().startsWith('as_')).forEach(e => {
+      cy.edges().filter(e => e.id().startsWith('as_') && !e.hasClass('leaving')).forEach(e => {
         const inst = ont.instances[e.data('source')]
         if (!inst || !inst.out.some(o => o.p === e.data('propUri') && o.id === e.data('target'))) {
           ownersRef.current.delete(e.id())
@@ -774,7 +803,7 @@ export default function GraphView({ ontology, selectedItem, onSelectClass, onSel
       })
       // 새 관계는 양쪽이 모두 그래프에 있을 때 이어 준다.
       if (showInstancesRef.current) {
-        cy.nodes('.instance').forEach(n => {
+        cy.nodes('.instance').not('.leaving').forEach(n => {
           ;(ont.instances[n.id()]?.out ?? []).forEach(({ p, id }) => {
             const edge = assertionEdge(ont, p, n.id(), id)
             if (cy.getElementById(id).nonempty() && cy.getElementById(edge.data.id).empty()) {

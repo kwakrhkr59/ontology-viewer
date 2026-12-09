@@ -295,3 +295,33 @@ function AddRelation({ props, ontology, lang, self, onAdd }) {
     </div>
   )
 }
+
+// 소속 Class 편집. 하나는 남겨야 해서 마지막 하나는 지울 수 없다. (Class 가 없으면 파일을 다시 열 때 인스턴스로 읽히지 않는다)
+export function InstanceClassEditor({ ontology, uri, lang, onChange }) {
+  const inst  = ontology.instances[uri]
+  const types = inst.types.filter(t => ontology.classes[t])
+  const options = Object.values(ontology.classes)
+    .filter(c => !inst.types.includes(c.uri))
+    .sort((a, b) => getDisplayName(a, lang).localeCompare(getDisplayName(b, lang)))
+  return (
+    <Section title="Class" count={types.length || null}>
+      <div className="ie-chips">
+        {types.map(t => (
+          <span className="ie-chip" key={t} title={t}>
+            {getDisplayName(ontology.classes[t], lang)}
+            {inst.types.length > 1 && (
+              <button className="ie-chip-x" onClick={() => onChange(uri, inst.types.filter(x => x !== t))}
+                      title="이 Class에서 빼기" aria-label="이 Class에서 빼기">✕</button>
+            )}
+          </span>
+        ))}
+      </div>
+      {options.length > 0 && (
+        <select className="ie-input ie-class-add" value="" onChange={e => e.target.value && onChange(uri, [...inst.types, e.target.value])}>
+          <option value="">+ Class 추가</option>
+          {options.map(c => <option key={c.uri} value={c.uri}>{getDisplayName(c, lang)}</option>)}
+        </select>
+      )}
+    </Section>
+  )
+}

@@ -102,6 +102,7 @@ const ADD_LABELS = {
   class:          'Class 추가',
   objectProperty: 'Object Property 추가',
   dataProperty:   'Data Property 추가',
+  instance:       'Instance 추가',
 }
 
 export default function Sidebar({ ontology, selectedItem, onSelectClass, onSelectProperty, lang, onAdd, onSelectInstance }) {
@@ -191,7 +192,9 @@ export default function Sidebar({ ontology, selectedItem, onSelectClass, onSelec
   const selectedUri  = selectedItem?.uri
   const selectedType = selectedItem?.type
   const hasInstances = !!ontology && Object.keys(ontology.instances).length > 0
-  const tabs = hasInstances ? [...TABS, { id: 'instances', label: 'Instances' }] : TABS
+  // 편집 모드에서는 인스턴스가 아직 없어도 탭을 보여줘서 첫 인스턴스를 만들 수 있게 한다.
+  const showInstTab = hasInstances || !!onAdd
+  const tabs = showInstTab ? [...TABS, { id: 'instances', label: 'Instances', addType: 'instance' }] : TABS
   const activeTabDef = tabs.find(t => t.id === activeTab)
 
   // 그래프나 상세 패널에서 인스턴스를 고르면 Instances 탭으로 옮긴다.
@@ -203,12 +206,12 @@ export default function Sidebar({ ontology, selectedItem, onSelectClass, onSelec
 
   // 인스턴스가 없는 파일을 새로 열면 Classes 탭으로 돌아간다.
   useEffect(() => {
-    if (activeTab === 'instances' && !hasInstances) setActiveTab('classes')
-  }, [activeTab, hasInstances])
+    if (activeTab === 'instances' && !showInstTab) setActiveTab('classes')
+  }, [activeTab, showInstTab])
 
   return (
     <div className="sidebar">
-      <div className={`sidebar-tabs${tabsOverflow ? ' tabs-overflowing' : ''}${hasInstances ? ' sidebar-tabs--four' : ''}`}>
+      <div className={`sidebar-tabs${tabsOverflow ? ' tabs-overflowing' : ''}${showInstTab ? ' sidebar-tabs--four' : ''}`}>
         <div className="sidebar-tab-list" ref={tabListRef}>
           {tabs.map(tab => (
             <div
@@ -326,6 +329,10 @@ export default function Sidebar({ ontology, selectedItem, onSelectClass, onSelec
                   <span className="list-item-label">{getDisplayName(prop, lang)}</span>
                 </div>
               ))
+        )}
+
+        {!hasInstances && activeTab === 'instances' && (
+          <div className="sidebar-empty">인스턴스가 없습니다. 아래 버튼으로 추가하세요.</div>
         )}
 
         {hasInstances && activeTab === 'instances' && (

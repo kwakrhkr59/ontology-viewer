@@ -147,7 +147,7 @@ function SingleSelect({ items, value, onChange, placeholder }) {
   )
 }
 
-export default function EditModal({ mode = 'add', type, uri, ontology, lang, onSubmit, onClose }) {
+export default function EditModal({ mode = 'add', type, uri, defaultClass, ontology, lang, onSubmit, onClose }) {
   const isEdit = mode === 'edit'
 
   const customPrefixes = Object.entries(ontology.prefixes)
@@ -171,6 +171,7 @@ export default function EditModal({ mode = 'add', type, uri, ontology, lang, onS
   const [superClasses, setSuperClasses] = useState(
     type === 'class' ? (initialItem?.superClasses ?? []) : []
   )
+  const [instTypes, setInstTypes] = useState(defaultClass ? [defaultClass] : [])
   const [domains, setDomains] = useState(
     (type === 'objectProperty' || type === 'dataProperty') ? (initialItem?.domains ?? []) : []
   )
@@ -260,11 +261,15 @@ export default function EditModal({ mode = 'add', type, uri, ontology, lang, onS
     // Add mode validation
     if (!localName.trim()) { setError('URI를 입력하세요.'); return }
     if (customPrefixes.length > 0 && !ns) { setError('Namespace가 없습니다. 접두사를 확인하세요.'); return }
-    if (ontology.classes[generatedUri] || ontology.objectProperties[generatedUri] || ontology.dataProperties[generatedUri]) {
+    if (ontology.classes[generatedUri] || ontology.objectProperties[generatedUri] || ontology.dataProperties[generatedUri] ||
+        ontology.instances[generatedUri]) {
       setError('이미 존재하는 URI입니다.'); return
     }
+    if (type === 'instance' && !instTypes.length) { setError('Class를 하나 이상 고르세요.'); return }
 
-    if (type === 'class') {
+    if (type === 'instance') {
+      onSubmit({ uri: generatedUri, labels, comments, types: instTypes })
+    } else if (type === 'class') {
       onSubmit({ uri: generatedUri, labels, comments, superClasses })
     } else if (type === 'objectProperty') {
       onSubmit({ uri: generatedUri, labels, comments, domains, ranges: objRanges, inverseOf: inverseOf ? [inverseOf] : [], characteristics })
@@ -274,6 +279,7 @@ export default function EditModal({ mode = 'add', type, uri, ontology, lang, onS
   }
 
   const TITLE = {
+    instance:       '새 Instance 추가',
     class:          isEdit ? 'Class 편집'            : '새 Class 추가',
     objectProperty: isEdit ? 'Object Property 편집'  : '새 Object Property 추가',
     dataProperty:   isEdit ? 'Data Property 편집'    : '새 Data Property 추가',
@@ -348,6 +354,14 @@ export default function EditModal({ mode = 'add', type, uri, ontology, lang, onS
               <textarea value={commentKo} onChange={e => setCommentKo(e.target.value)} placeholder="한국어 설명" rows={2} />
             </div>
           </div>
+
+          {/* Instance: 소속 Class */}
+          {type === 'instance' && (
+            <div className="form-row">
+              <label className="form-label">Class</label>
+              <ChipSelect items={classItems} value={instTypes} onChange={setInstTypes} placeholder="소속 Class 검색..." />
+            </div>
+          )}
 
           {/* Class: SuperClass */}
           {type === 'class' && (
