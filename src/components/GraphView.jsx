@@ -85,6 +85,8 @@ const DEFAULT_STYLE = { bg: '#FFFFFF', border: '#10B981' }
 const BESIDE_GAP = 260 // 이어지지 않는 항목을 더할 때 기존 그래프와 띄우는 거리
 const FULL_PAGE_SIZE = 5  // 전체 그래프에서 인스턴스를 켤 때 Class 마다 붙이는 수
 const RING_X = 105, RING_Y = 80 // 그때 Class 둘레에 인스턴스를 놓는 타원의 반지름
+const TOUCH = typeof window !== 'undefined' && window.matchMedia('(pointer: coarse)').matches
+const MOBILE_MIN_ZOOM = 0.55 // 폰에서 포커스를 옮길 때 이보다 작게 줄이지 않는다
 const PAGE_SIZE = 8       // 한 번에 펼치는 이웃 수. 더 있으면 "+N" 더보기 노드로 남긴다.
 const MORE_SIZE = 30
 const INSTANCE_SIZE = 20
@@ -433,6 +435,43 @@ export default function GraphView({ ontology, selectedItem, onSelectClass, onSel
     }
     container.addEventListener('wheel', handleWheel, { passive: false })
 
+    // 두 손가락 모으기/벌리기: 확대·축소하면서 손가락 가운데 점을 따라 화면도 함께 옮긴다.
+    // 둘째 손가락이 도구 버튼 위에 놓여도 받도록 그래프 영역 전체에서 듣는다.
+    const stage = container.parentElement
+    let pinch = null
+    const touchMid = (e, rect) => ({
+      x: (e.touches[0].clientX + e.touches[1].clientX) / 2 - rect.left,
+      y: (e.touches[0].clientY + e.touches[1].clientY) / 2 - rect.top,
+      d: Math.hypot(e.touches[0].clientX - e.touches[1].clientX, e.touches[0].clientY - e.touches[1].clientY),
+    })
+    const pinchStart = (e) => {
+      if (e.touches.length !== 2 || !cyRef.current) return
+      const t = touchMid(e, container.getBoundingClientRect())
+      const c = cyRef.current
+      c.stop()
+      c.userPanningEnabled(false)
+      pinch = { d: t.d || 1, mid: t, zoom: c.zoom(), pan: { ...c.pan() } }
+    }
+    const pinchMove = (e) => {
+      const c = cyRef.current
+      if (!pinch || e.touches.length !== 2 || !c) return
+      e.preventDefault()
+      const t = touchMid(e, container.getBoundingClientRect())
+      const zoom = Math.min(c.maxZoom(), Math.max(c.minZoom(), pinch.zoom * (t.d / pinch.d)))
+      const mx = (pinch.mid.x - pinch.pan.x) / pinch.zoom
+      const my = (pinch.mid.y - pinch.pan.y) / pinch.zoom
+      c.viewport({ zoom, pan: { x: t.x - mx * zoom, y: t.y - my * zoom } })
+    }
+    const pinchEnd = (e) => {
+      if (!pinch || e.touches.length >= 2) return
+      pinch = null
+      cyRef.current?.userPanningEnabled(true)
+    }
+    stage.addEventListener('touchstart', pinchStart, { passive: true, capture: true })
+    stage.addEventListener('touchmove', pinchMove, { passive: false, capture: true })
+    stage.addEventListener('touchend', pinchEnd, { capture: true })
+    stage.addEventListener('touchcancel', pinchEnd, { capture: true })
+
     // 클릭은 선택(상세 보기), 더블클릭은 펼치기/접기. "+N" 은 버튼이라 한 번에 펼친다.
     cy.on('tap', 'node', e => {
       const id = e.target.id()
@@ -514,6 +553,10 @@ export default function GraphView({ ontology, selectedItem, onSelectClass, onSel
     return () => {
       ro.disconnect()
       container.removeEventListener('wheel', handleWheel)
+      stage.removeEventListener('touchstart', pinchStart, true)
+      stage.removeEventListener('touchmove', pinchMove, true)
+      stage.removeEventListener('touchend', pinchEnd, true)
+      stage.removeEventListener('touchcancel', pinchEnd, true)
       cy.destroy()
     }
   }, []) // eslint-disable-line react-hooks/exhaustive-deps
@@ -1304,15 +1347,20 @@ export default function GraphView({ ontology, selectedItem, onSelectClass, onSel
 
   // 확장한 노드와 그 이웃이 한눈에 보이도록 카메라를 부드럽게 옮긴다. (확대는 하지 않는다)
   function focusCamera(cy, bb, allowZoomIn = false) {
-    const pad = 80
     const w = cy.width(), h = cy.height()
+    const small = w < 600 // 폰: 여백을 줄이고, 너무 작아 읽을 수 없게 줄이지는 않는다
+    const pad  = small ? 24 : 80
     const fit  = Math.min((w - 2 * pad) / bb.w, (h - 2 * pad) / bb.h)
-    const zoom = Math.max(cy.minZoom(), Math.min(allowZoomIn ? Math.min(fit, 1.5) : cy.zoom(), fit))
+    let z = Math.max(cy.minZoom(), Math.min(allowZoomIn ? Math.min(fit, 1.5) : cy.zoom(), fit))
+    let cx = bb.x1 + bb.w / 2, cyy = bb.y1 + bb.h / 2
+    if (small && z < MOBILE_MIN_ZOOM) {
+      // 다 담으면 너무 작아지므로 읽을 수 있는 크기로 두고, 고른 노드가 가운데 오게 한다
+      z = Math.min(MOBILE_MIN_ZOOM, allowZoomIn ? MOBILE_MIN_ZOOM : Math.max(z, cy.zoom()))
+      const sel = selectedUriRef.current ? cy.getElementById(selectedUriRef.current) : null
+      if (sel && sel.nonempty()) { cx = sel.position().x; cyy = sel.position().y }
+    }
     cy.animate(
-      {
-        zoom,
-        pan: { x: w / 2 - (bb.x1 + bb.w / 2) * zoom, y: h / 2 - (bb.y1 + bb.h / 2) * zoom },
-      },
+      { zoom: z, pan: { x: w / 2 - cx * z, y: h / 2 - cyy * z } },
       { duration: 560 * MOTION, easing: 'ease-in-out-cubic' }
     )
   }
@@ -2141,10 +2189,33 @@ export default function GraphView({ ontology, selectedItem, onSelectClass, onSel
               </div>
               <div className="legend-pop-section">
                 <div className="legend-section-title">사용 방법</div>
-                <div className="legend-tip"><b>클릭</b>선택하고 상세 보기</div>
-                <div className="legend-tip"><b>더블클릭</b>펼치기 / 접기</div>
-                <div className="legend-tip"><b>우클릭</b>펼칠 범위 고르기</div>
-                <div className="legend-tip"><b>빈 곳 클릭</b>선택 해제</div>
+                {TOUCH ? (
+                  <>
+                    <div className="legend-tip"><b>탭</b>선택하고 상세 보기</div>
+                    <div className="legend-tip"><b>두 번 탭</b>펼치기 / 접기</div>
+                    <div className="legend-tip"><b>길게 누르기</b>펼칠 범위 고르기</div>
+                    <div className="legend-tip"><b>두 손가락</b>확대 / 축소</div>
+                    <div className="legend-tip"><b>빈 곳 탭</b>선택 해제</div>
+                  </>
+                ) : (
+                  <>
+                    <div className="legend-tip"><b>클릭</b>선택하고 상세 보기</div>
+                    <div className="legend-tip"><b>더블클릭</b>펼치기 / 접기</div>
+                    <div className="legend-tip"><b>우클릭</b>펼칠 범위 고르기</div>
+                    <div className="legend-tip"><b>빈 곳 클릭</b>선택 해제</div>
+                  </>
+                )}
+              </div>
+              <div className="legend-pop-section legend-pop-legend">
+                <div className="legend-section-title">범례</div>
+                <div className="legend-item"><span className="legend-dot legend-dot--focus" />선택한 Class</div>
+                <div className="legend-item"><span className="legend-dot legend-dot--linked" />연결된 Class</div>
+                {hasInstances && <div className="legend-item"><span className="legend-dot legend-dot--instance" />Instance</div>}
+                <div className="legend-item"><span className="legend-line" />Object Property</div>
+                {hasDataProps && <div className="legend-item"><span className="legend-line legend-line--data" />Data Property</div>}
+                {hasDataProps && <div className="legend-item"><span className="legend-dot legend-dot--datatype" />Datatype</div>}
+                <div className="legend-item"><span className="legend-dashed" />SubClassOf</div>
+                {hasInstances && <div className="legend-item"><span className="legend-line legend-line--type" />type</div>}
               </div>
             </div>
           )}

@@ -9,6 +9,20 @@ import EditModal from './components/EditModal'
 
 const ACCEPTED_EXTS = ['ttl', 'owl', 'n3']
 
+// 폰처럼 좁은 화면(또는 가로로 눕힌 폰)이면 목록은 서랍, 상세는 아래 시트로 바뀐다.
+const MOBILE_QUERY = '(max-width: 720px), (max-height: 480px) and (pointer: coarse)'
+
+function useIsMobile() {
+  const [mobile, setMobile] = useState(() => window.matchMedia(MOBILE_QUERY).matches)
+  useEffect(() => {
+    const mq = window.matchMedia(MOBILE_QUERY)
+    const on = () => setMobile(mq.matches)
+    mq.addEventListener('change', on)
+    return () => mq.removeEventListener('change', on)
+  }, [])
+  return mobile
+}
+
 const SIDEBAR_MIN = 220
 const DETAIL_MIN  = 280
 
@@ -28,7 +42,8 @@ export default function App() {
   const [parseError, setParseError]     = useState(null)
   const [lang, setLang]                 = useState('en')
   const [toast, setToast]               = useState({ msg: '', visible: false })
-  const [sidebarOpen, setSidebarOpen]   = useState(true)
+  const isMobile = useIsMobile()
+  const [sidebarOpen, setSidebarOpen]   = useState(() => !window.matchMedia(MOBILE_QUERY).matches)
   const [detailOpen, setDetailOpen]     = useState(true)
   const [isDragging, setIsDragging]     = useState(false)
   const [fullscreen, setFullscreen]     = useState(false)
@@ -145,6 +160,23 @@ export default function App() {
     document.addEventListener('mouseup', onUp)
   }, [])
 
+  // 폭이 바뀌어 폰 화면이 되면 서랍은 닫고, 데스크톱으로 돌아오면 다시 연다.
+  const wasMobile = useRef(isMobile)
+  useEffect(() => {
+    if (wasMobile.current !== isMobile) setSidebarOpen(!isMobile)
+    wasMobile.current = isMobile
+  }, [isMobile])
+
+  // 시트의 손잡이를 아래로 끌면 닫는다.
+  const swipeRef = useRef(null)
+  const onGripStart = useCallback(e => { swipeRef.current = e.touches[0].clientY }, [])
+  const onGripMove  = useCallback(e => {
+    if (swipeRef.current != null && e.touches[0].clientY - swipeRef.current > 50) {
+      swipeRef.current = null
+      setDetailOpen(false)
+    }
+  }, [])
+
   // Esc: 전체화면이면 먼저 빠져나오고, 아니면 상세 패널 닫기
   useEffect(() => {
     const onEsc = e => {
@@ -211,7 +243,12 @@ export default function App() {
 
   // ── Selection ─────────────────────────────────────────────
   // 항목을 고르면 상세 패널이 열린다. (선택과 같은 렌더에서 열어야 그래프가 줄어든 크기를 기준으로 배치된다)
-  const select = useCallback((item) => { setSelectedItem(item); setDetailOpen(true) }, [])
+  const select = useCallback((item) => {
+    setSelectedItem(item)
+    setDetailOpen(true)
+    // 서랍에서 고르면 서랍을 닫아 그래프가 보이게 한다. (그래프 안에서 고른 것은 해당 없음)
+    if (!item.fromGraph && window.matchMedia(MOBILE_QUERY).matches) setSidebarOpen(false)
+  }, [])
   const handleSelectClass    = useCallback((uri) => select({ type: 'class', uri }), [select])
   const handleSelectProperty = useCallback((uri, type) => select({ type, uri }), [select])
   const handleSelectInstance = useCallback((uri) => select({ type: 'instance', uri }), [select])
@@ -450,16 +487,17 @@ export default function App() {
   const layoutClassName = [
     'layout',
     !sidebarOpen && 'sidebar-collapsed',
+    isMobile     && 'layout--mobile',
     isResizing   && 'layout--resizing',
   ].filter(Boolean).join(' ')
 
-  const layoutStyle = useMemo(() => ({
+  const layoutStyle = useMemo(() => isMobile ? {} : ({
     gridTemplateColumns: [sidebarOpen ? `${sidebarWidth}px` : '0px', '1px', 'minmax(0, 1fr)'].join(' '),
     // 최소 너비 밑으로 당기는 중(닫힘 판정 구간)에는 옅어지게 해서
     // "더 당기면 닫힌다"는 신호를 준다
     '--sidebar-fade': sidebarWidth < SIDEBAR_MIN ? Math.max(0.2, sidebarWidth / SIDEBAR_MIN) : 1,
     transition: isResizing ? 'none' : 'grid-template-columns 0.26s cubic-bezier(0.4,0,0.2,1)',
-  }), [sidebarOpen, sidebarWidth, isResizing])
+  }), [isMobile, sidebarOpen, sidebarWidth, isResizing])
 
   return (
     <div
@@ -493,6 +531,8 @@ export default function App() {
           onSelectInstance={handleSelectInstance}
         />
 
+        {isMobile && sidebarOpen && <div className="drawer-backdrop" onClick={() => setSidebarOpen(false)} />}
+
         <div className="panel-sep" onMouseDown={sidebarOpen ? e => startResize('sidebar', e) : undefined} />
 
         <div className="workspace">
@@ -522,6 +562,7 @@ export default function App() {
               }}
             >
               <div className="detail-resizer" onMouseDown={e => startResize('detail', e)} />
+              <div className="sheet-grip" onTouchStart={onGripStart} onTouchMove={onGripMove} onClick={closeDetail}><span /></div>
               <DetailPanel
                 ontology={ontology}
                 selectedItem={selectedItem}

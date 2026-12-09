@@ -34,10 +34,10 @@ export default function ScopeMenu({ menu, onToggle, onClose }) {
       e.stopPropagation() // Esc 한 번에 상세 패널까지 닫히지 않게
       onClose()
     }
-    document.addEventListener('mousedown', onDown, true)
+    document.addEventListener('pointerdown', onDown, true)
     window.addEventListener('keydown', onKey, true)
     return () => {
-      document.removeEventListener('mousedown', onDown, true)
+      document.removeEventListener('pointerdown', onDown, true)
       window.removeEventListener('keydown', onKey, true)
     }
   }, [onClose])
