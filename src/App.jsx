@@ -448,8 +448,6 @@ export default function App() {
       cls.superClasses = data.superClasses
       return next
     })
-    setEditModal(null)
-    showToast('클래스를 수정했습니다')
   }, [showToast])
 
   const updateObjectProperty = useCallback((uri, data) => {
@@ -477,8 +475,6 @@ export default function App() {
       prop.ranges = data.ranges
       return next
     })
-    setEditModal(null)
-    showToast('Object Property를 수정했습니다')
   }, [showToast])
 
   const updateDataProperty = useCallback((uri, data) => {
@@ -498,8 +494,6 @@ export default function App() {
       prop.ranges  = data.ranges
       return next
     })
-    setEditModal(null)
-    showToast('Data Property를 수정했습니다')
   }, [showToast])
 
   const handleAdd = useCallback((type) => {
@@ -513,23 +507,20 @@ export default function App() {
     setEditModal({ mode: 'add', type, defaultClass })
   }, [selectedItem, ontology])
 
-  const handleEditItem = useCallback((type, uri) => {
-    setEditModal({ mode: 'edit', type, uri })
-  }, [])
+  // 패널 안에서 Class·속성을 바로 고친다.
+  const updateSchema = useCallback((type, uri, data) => {
+    if (type === 'class')               updateClass(uri, data)
+    else if (type === 'objectProperty') updateObjectProperty(uri, data)
+    else if (type === 'dataProperty')   updateDataProperty(uri, data)
+  }, [updateClass, updateObjectProperty, updateDataProperty])
 
   const handleModalSubmit = useCallback((data) => {
-    const { mode, type, uri } = editModal
-    if (mode === 'edit') {
-      if (type === 'class')               updateClass(uri, data)
-      else if (type === 'objectProperty') updateObjectProperty(uri, data)
-      else if (type === 'dataProperty')   updateDataProperty(uri, data)
-    } else {
-      if (type === 'instance')            addInstance(data)
-      else if (type === 'class')          addClass(data)
-      else if (type === 'objectProperty') addObjectProperty(data)
-      else if (type === 'dataProperty')   addDataProperty(data)
-    }
-  }, [editModal, addInstance, addClass, addObjectProperty, addDataProperty, updateClass, updateObjectProperty, updateDataProperty])
+    const { type } = editModal
+    if (type === 'instance')            addInstance(data)
+    else if (type === 'class')          addClass(data)
+    else if (type === 'objectProperty') addObjectProperty(data)
+    else if (type === 'dataProperty')   addDataProperty(data)
+  }, [editModal, addInstance, addClass, addObjectProperty, addDataProperty])
 
   // ── Export ────────────────────────────────────────────────
   const exportTTL = useCallback(() => {
@@ -651,9 +642,9 @@ export default function App() {
                 showToast={showToast}
                 lang={lang}
                 onDelete={editMode ? deleteItem : undefined}
-                onEdit={editMode ? handleEditItem : undefined}
                 onUpdateInstance={editMode ? updateInstance : undefined}
                 onUpdateTypes={editMode ? updateInstanceTypes : undefined}
+                onUpdateSchema={editMode ? updateSchema : undefined}
                 onClose={closeDetail}
               />
             </aside>

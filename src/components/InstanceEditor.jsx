@@ -16,7 +16,7 @@ function kindOf(dt) {
   return 'text'
 }
 
-function Section({ title, count, children }) {
+export function Section({ title, count, children }) {
   return (
     <section className="detail-section">
       <h3 className="detail-section-title">
@@ -68,7 +68,7 @@ function ValueInput({ dt, value, onCommit }) {
 const LANG_NAMES = { ko: '한국어', en: '영어', ja: '일본어', zh: '중국어' }
 
 // 언어는 직접 치지 않고 고른다. "언어 없음"은 어느 언어로 보든 쓰이는 값이다.
-function LangSelect({ value, langs, onChange }) {
+export function LangSelect({ value, langs, onChange }) {
   const codes = [...new Set(['ko', 'en', ...langs, ...(value ? [value] : [])])]
   return (
     <select className="ie-input ie-lang" value={value ?? ''} onChange={e => onChange(e.target.value)} title="이 글이 어느 언어인지">
@@ -96,7 +96,7 @@ function NewRow({ multiline, placeholder, langs, onAdd, onCancel }) {
 }
 
 // 이름 / 설명처럼 (언어, 글) 쌍의 목록
-function TextList({ title, items, langs, onChange, multiline, addLabel, placeholder }) {
+export function TextList({ title, items, langs, onChange, multiline, addLabel, placeholder }) {
   const [adding, setAdding] = useState(false)
   const set = (i, patch) => onChange(items.map((t, j) => (j === i ? { ...t, ...patch } : t)))
   const remove = i => onChange(items.filter((_, j) => j !== i))
