@@ -790,19 +790,19 @@ body {
   display: flex;
   align-items: center;
   justify-content: center;
-  width: 22px;
-  height: 22px;
+  width: 20px;
+  height: 20px;
   padding: 0;
-  border: 1.2px solid var(--text2);
+  border: none;
   border-radius: 50%;
   background: var(--surface);
   color: var(--text2);
   cursor: pointer;
-  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.08);
-  transition: color 0.12s, border-color 0.12s, background 0.12s;
+  box-shadow: 0 1px 3px rgba(30, 41, 90, 0.14), 0 4px 12px rgba(30, 41, 90, 0.14);
+  transition: color 0.12s, background 0.12s, box-shadow 0.12s;
 }
-.legend-info-btn svg { stroke-width: 2.2; }
-.legend-info-btn:hover, .legend-info-btn.is-on { color: var(--accent); border-color: var(--accent); }
+.legend-info-btn svg { width: 11px; height: 11px; stroke-width: 2.4; }
+.legend-info-btn:hover, .legend-info-btn.is-on { color: var(--accent); box-shadow: 0 1px 3px rgba(30, 41, 90, 0.16), 0 6px 16px rgba(99, 102, 241, 0.26); }
 .legend-info-btn.is-on { background: #EEF0FE; }
 
 /* 크기가 아니라 투명도와 위치만 바꿔 위로 살짝 떠오르게 한다 */
@@ -1459,11 +1459,24 @@ body { touch-action: manipulation; }
   .graph-legend { display: none; }
   .legend-pop-legend { display: flex; }
   .legend-info-pop {
-    width: min(300px, calc(100vw - 24px));
-    max-height: 44dvh;
+    width: min(236px, calc(100vw - 24px));
+    max-height: 32dvh;
     overflow-y: auto;
+    border-radius: 10px;
   }
+  .legend-info-pop .legend-pop-section:first-child { display: none; } /* +N 설명은 폰에서 생략 */
+  .legend-info-pop .legend-section-title { display: none; }
+  .legend-info-pop .legend-pop-section { padding: 7px 10px; gap: 3px; }
+  .legend-info-pop .legend-tip { font-size: 10px; gap: 6px; line-height: 1.35; }
+  .legend-info-pop .legend-tip b { flex-basis: 58px; }
+  .legend-info-pop .legend-pop-row { font-size: 10.5px; gap: 8px; }
+  .legend-info-pop .legend-more { width: 20px; height: 20px; font-size: 9px; }
+  /* 범례는 두 줄로 나란히 */
+  .legend-pop-legend { display: grid; grid-template-columns: 1fr 1fr; column-gap: 8px; row-gap: 5px; }
+  .legend-pop-legend .legend-item { font-size: 9.5px; gap: 3px; white-space: nowrap; }
+  .legend-pop-legend .legend-dot { margin: 0 3px; width: 10px; height: 10px; }
+  .legend-pop-legend .legend-line, .legend-pop-legend .legend-dashed { width: 16px; }
   .graph-info { bottom: 12px; left: 12px; }
-  .legend-info-btn { width: 36px; height: 36px; }
-  .graph-zoom-btn { width: 38px; height: 38px; }
+  .legend-info-btn { width: 22px; height: 22px; }
+  .graph-zoom-btn { width: 34px; height: 34px; }
 }
