@@ -1,7 +1,7 @@
 import { useState, useCallback, useRef, useMemo, useEffect } from 'react'
 import { parseTTLText, getAvailableLangs } from './utils/ttlParser'
 import { serializeToTTL } from './utils/ttlSerializer'
-import { applyInstanceEdit } from './utils/instanceEdit'
+import { applyInstanceEdit, createInstance, removeInstance, setInstanceTypes } from './utils/instanceEdit'
 import Header from './components/Header'
 import Sidebar from './components/Sidebar'
 import DetailPanel from './components/DetailPanel'
@@ -363,6 +363,12 @@ export default function App() {
   }, [showToast])
 
   const deleteItem = useCallback((uri, type) => {
+    if (type === 'instance') {
+      setOntology(prev => ({ ...prev, ...removeInstance(prev, uri) }))
+      setSelectedItem(null)
+      showToast('인스턴스를 삭제했습니다')
+      return
+    }
     setOntology(prev => {
       const next = cloneOntology(prev)
 
@@ -413,6 +419,17 @@ export default function App() {
   // 인스턴스의 이름·설명·값·관계를 고친다. 스키마는 그대로 두므로 그래프는 다시 그려지지 않는다.
   const updateInstance = useCallback((uri, next) => {
     setOntology(prev => ({ ...prev, ...applyInstanceEdit(prev, uri, next) }))
+  }, [])
+
+  const addInstance = useCallback((data) => {
+    setOntology(prev => ({ ...prev, ...createInstance(prev, data) }))
+    setEditModal(null)
+    select({ type: 'instance', uri: data.uri })
+    showToast('인스턴스를 추가했습니다')
+  }, [showToast, select])
+
+  const updateInstanceTypes = useCallback((uri, types) => {
+    setOntology(prev => ({ ...prev, ...setInstanceTypes(prev, uri, types) }))
   }, [])
 
   const updateClass = useCallback((uri, data) => {
@@ -486,8 +503,15 @@ export default function App() {
   }, [showToast])
 
   const handleAdd = useCallback((type) => {
-    setEditModal({ mode: 'add', type })
-  }, [])
+    // 인스턴스는 지금 고른 Class(또는 고른 인스턴스의 Class)를 기본값으로 한다.
+    let defaultClass
+    if (type === 'instance' && selectedItem) {
+      defaultClass = selectedItem.type === 'class' ? selectedItem.uri
+        : selectedItem.type === 'instance' ? ontology?.instances[selectedItem.uri]?.types.find(t => ontology.classes[t])
+        : undefined
+    }
+    setEditModal({ mode: 'add', type, defaultClass })
+  }, [selectedItem, ontology])
 
   const handleEditItem = useCallback((type, uri) => {
     setEditModal({ mode: 'edit', type, uri })
@@ -500,11 +524,12 @@ export default function App() {
       else if (type === 'objectProperty') updateObjectProperty(uri, data)
       else if (type === 'dataProperty')   updateDataProperty(uri, data)
     } else {
-      if (type === 'class')               addClass(data)
+      if (type === 'instance')            addInstance(data)
+      else if (type === 'class')          addClass(data)
       else if (type === 'objectProperty') addObjectProperty(data)
       else if (type === 'dataProperty')   addDataProperty(data)
     }
-  }, [editModal, addClass, addObjectProperty, addDataProperty, updateClass, updateObjectProperty, updateDataProperty])
+  }, [editModal, addInstance, addClass, addObjectProperty, addDataProperty, updateClass, updateObjectProperty, updateDataProperty])
 
   // ── Export ────────────────────────────────────────────────
   const exportTTL = useCallback(() => {
@@ -628,6 +653,7 @@ export default function App() {
                 onDelete={editMode ? deleteItem : undefined}
                 onEdit={editMode ? handleEditItem : undefined}
                 onUpdateInstance={editMode ? updateInstance : undefined}
+                onUpdateTypes={editMode ? updateInstanceTypes : undefined}
                 onClose={closeDetail}
               />
             </aside>
@@ -640,6 +666,7 @@ export default function App() {
           mode={editModal.mode}
           type={editModal.type}
           uri={editModal.uri}
+          defaultClass={editModal.defaultClass}
           ontology={ontology}
           lang={lang}
           onSubmit={handleModalSubmit}

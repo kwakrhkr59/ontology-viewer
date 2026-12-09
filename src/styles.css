@@ -1544,3 +1544,13 @@ body { touch-action: manipulation; }
 }
 .ie-result:hover { background: var(--surface2); color: var(--accent-d); }
 .ie-empty { padding: 10px; font-size: 12px; color: var(--text3); }
+.ie-chips { display: flex; flex-wrap: wrap; gap: 6px; }
+.ie-chip {
+  display: inline-flex; align-items: center; gap: 4px;
+  padding: 3px 4px 3px 10px; border-radius: 999px;
+  background: rgba(16, 185, 129, 0.1); color: #047857; font-size: 12px; font-weight: 600;
+}
+.ie-chip:only-child { padding-right: 10px; }
+.ie-chip-x { width: 18px; height: 18px; padding: 0; border: none; border-radius: 50%; background: none; color: inherit; font-size: 9px; cursor: pointer; opacity: 0.7; }
+.ie-chip-x:hover { background: rgba(220, 38, 38, 0.14); color: #DC2626; opacity: 1; }
+.ie-class-add { margin-top: 8px; color: var(--accent-d); font-weight: 600; }
