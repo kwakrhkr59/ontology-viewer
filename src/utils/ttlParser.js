@@ -1,5 +1,7 @@
 import { Parser, Store } from 'n3'
 
+const XSD_STRING = 'http://www.w3.org/2001/XMLSchema#string'
+
 const R = {
   type:        'http://www.w3.org/1999/02/22-rdf-syntax-ns#type',
   label:       'http://www.w3.org/2000/01/rdf-schema#label',
@@ -233,10 +235,12 @@ export function parseTTLText(text) {
     store.getQuads(uri, null, null, null).forEach(({ predicate, object: o }) => {
       const pred = predicate.value
       const text = { value: o.value, lang: o.language || '' }
+      // 데이터 타입(숫자, 날짜 등)은 편집해서 내보낼 때 그대로 쓰도록 남겨 둔다.
+      if (o.termType === 'Literal' && !o.language && o.datatype && o.datatype.value !== XSD_STRING) text.dt = o.datatype.value
       if (pred === R.type) {
         if (o.termType === 'NamedNode' && o.value !== R.Individual) inst.types.push(o.value)
-      } else if (pred === R.label) inst.labels.push(text)
-      else if (pred === R.comment || pred === R.definition) inst.comments.push(text)
+      } else if (pred === R.label) inst.labels.push({ ...text, p: pred })
+      else if (pred === R.comment || pred === R.definition) inst.comments.push({ ...text, p: pred })
       else if (o.termType === 'Literal') {
         if (pred === R.prefLabel) prefLabels.push(text)
         inst.values.push({ p: pred, ...text })
@@ -245,7 +249,7 @@ export function parseTTLText(text) {
         else inst.values.push({ p: pred, value: o.value, iri: true })
       }
     })
-    if (!inst.labels.length) inst.labels = prefLabels
+    if (!inst.labels.length) inst.labels = prefLabels.map(l => ({ ...l, derived: true }))
     instances[uri] = inst
   })
   // 이름이 같은 인스턴스는 구분할 수 있게 URI 의 바로 윗 경로를 덧붙여 보여준다.
@@ -288,6 +292,7 @@ export function parseTTLText(text) {
   return {
     prefixes, classes, objectProperties, dataProperties, annotationProperties,
     instances, instancesOf, extra, schemaUris: [...schemaUris],
+    origin: {}, // 같은 파일에서 나온 상태인지 가려내는 표식 (편집해도 그대로 이어진다)
   }
 }
 

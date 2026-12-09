@@ -740,9 +740,55 @@ export default function GraphView({ ontology, selectedItem, onSelectClass, onSel
     restoreInstances()
   }
 
-  useEffect(() => { clearGraph() }, [ontology]) // eslint-disable-line react-hooks/exhaustive-deps
-  // 확장 범위는 파일을 새로 열 때만 버린다. (extra 는 편집해도 그대로인 원문 데이터)
-  useEffect(() => { scopeRef.current.clear() }, [ontology?.extra])
+  // 스키마(Class, 속성)가 바뀌었거나 다른 파일이면 그래프를 비우고, 인스턴스만 고친 거라면 그대로 두고 맞춘다.
+  const schemaRef = useRef(null)
+  useEffect(() => {
+    const schema = ontology ? [ontology.classes, ontology.objectProperties, ontology.dataProperties, ontology.origin] : null
+    const prev = schemaRef.current
+    schemaRef.current = schema
+    if (prev && schema && prev.every((x, i) => x === schema[i])) syncInstances()
+    else clearGraph()
+  }, [ontology]) // eslint-disable-line react-hooks/exhaustive-deps
+  // 확장 범위는 파일을 새로 열 때만 버린다.
+  useEffect(() => { scopeRef.current.clear() }, [ontology?.origin])
+
+  // 인스턴스를 고친 뒤: 그래프에 있는 인스턴스의 이름과 인스턴스끼리의 선을 새 내용에 맞춘다. 배치와 화면은 그대로.
+  function syncInstances() {
+    const cy  = cyRef.current
+    const ont = ontologyRef.current
+    if (!cy || !ont) return
+    cy.batch(() => {
+      cy.nodes('.instance').forEach(n => {
+        if (!ont.instances[n.id()]) return
+        const { label } = makeNodeData(n.id(), ont)
+        if (n.data('label') !== label) n.data('label', label)
+      })
+      // 없어진 관계의 선은 지우고
+      cy.edges().filter(e => e.id().startsWith('as_')).forEach(e => {
+        const inst = ont.instances[e.data('source')]
+        if (!inst || !inst.out.some(o => o.p === e.data('propUri') && o.id === e.data('target'))) {
+          ownersRef.current.delete(e.id())
+          expansionsRef.current.forEach(ids => ids.delete(e.id()))
+          e.remove()
+        }
+      })
+      // 새 관계는 양쪽이 모두 그래프에 있을 때 이어 준다.
+      if (showInstancesRef.current) {
+        cy.nodes('.instance').forEach(n => {
+          ;(ont.instances[n.id()]?.out ?? []).forEach(({ p, id }) => {
+            const edge = assertionEdge(ont, p, n.id(), id)
+            if (cy.getElementById(id).nonempty() && cy.getElementById(edge.data.id).empty()) {
+              cy.add(edge)
+              ownersRef.current.set(edge.data.id, new Set([BASE_OWNER]))
+            }
+          })
+        })
+      }
+    })
+    refreshHidden()
+    applyDim()
+    updateActionNode()
+  }
 
   // ── 크기 변화 대응 ─────────────────────────────────────────
   // 그래프 영역의 크기가 바뀌어도 노드가 화면의 같은 자리에 머물게 한다.
