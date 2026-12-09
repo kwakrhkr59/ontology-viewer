@@ -1,7 +1,7 @@
 import { useState, useMemo, useEffect, useRef, useCallback } from 'react'
 import { getDisplayName } from '../utils/ttlParser'
 
-const XSD_TYPES = [
+export const XSD_TYPES = [
   { uri: 'http://www.w3.org/2001/XMLSchema#string',   label: 'xsd:string' },
   { uri: 'http://www.w3.org/2001/XMLSchema#integer',  label: 'xsd:integer' },
   { uri: 'http://www.w3.org/2001/XMLSchema#decimal',  label: 'xsd:decimal' },
@@ -14,7 +14,7 @@ const XSD_TYPES = [
   { uri: 'http://www.w3.org/2001/XMLSchema#anyURI',   label: 'xsd:anyURI' },
 ]
 
-const CHARACTERISTICS = [
+export const CHARACTERISTICS = [
   'Functional', 'InverseFunctional', 'Transitive',
   'Symmetric', 'Asymmetric', 'Reflexive', 'Irreflexive',
 ]

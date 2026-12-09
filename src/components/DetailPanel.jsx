@@ -1,6 +1,7 @@
 import { useState } from 'react'
 import { getDisplayName, getComments, shorten, localName } from '../utils/ttlParser'
 import { InstanceTextEditor, InstanceDataEditor, InstanceClassEditor } from './InstanceEditor'
+import { ClassEditor, PropertyEditor } from './SchemaEditor'
 
 function copyToClipboard(text, showToast) {
   navigator.clipboard.writeText(text).then(() => showToast('URI를 복사했습니다'))
@@ -138,12 +139,13 @@ function PropTable({ uris, map, type, direction, ontology, onSelectProperty, onS
   )
 }
 
-function DeleteButton({ onDelete }) {
+function DeleteButton({ onDelete, warning }) {
   const [confirm, setConfirm] = useState(false)
 
   if (confirm) {
     return (
       <div className="delete-confirm">
+        {warning && <span className="delete-confirm-warn">{warning}</span>}
         <span className="delete-confirm-msg">삭제할까요?</span>
         <button className="text-btn" onClick={() => setConfirm(false)}>취소</button>
         <button className="text-btn text-btn--danger" onClick={onDelete}>삭제</button>
@@ -154,14 +156,14 @@ function DeleteButton({ onDelete }) {
   return <button className="text-btn text-btn--danger" onClick={() => setConfirm(true)}>삭제</button>
 }
 
-function Header({ type, kind, label, uri, showToast, onEdit, onDelete, onClose }) {
+function Header({ type, kind, label, uri, showToast, onEdit, onDelete, deleteWarning, onClose }) {
   return (
     <header className="detail-header">
       <div className="detail-topline">
         <span className={`detail-kind detail-kind--${type}`}>{kind}</span>
         <div className="detail-actions">
           {onEdit && <button className="text-btn text-btn--edit" onClick={onEdit}>편집</button>}
-          {onDelete && <DeleteButton key={uri} onDelete={onDelete} />}
+          {onDelete && <DeleteButton key={uri} onDelete={onDelete} warning={deleteWarning} />}
           <button className="icon-btn" onClick={onClose} title="닫기" aria-label="닫기">✕</button>
         </div>
       </div>
@@ -174,7 +176,7 @@ function Header({ type, kind, label, uri, showToast, onEdit, onDelete, onClose }
   )
 }
 
-export default function DetailPanel({ ontology, selectedItem, onSelectClass, onSelectProperty, onSelectInstance, showToast, lang, onDelete, onEdit, onClose, onUpdateInstance, onUpdateTypes }) {
+export default function DetailPanel({ ontology, selectedItem, onSelectClass, onSelectProperty, onSelectInstance, showToast, lang, onDelete, onEdit, onClose, onUpdateInstance, onUpdateTypes, onUpdateSchema }) {
   if (!ontology || !selectedItem) return null
 
   const { type, uri } = selectedItem
@@ -260,6 +262,8 @@ export default function DetailPanel({ ontology, selectedItem, onSelectClass, onS
     if (!cls) return null
     const comments = getComments(cls, lang)
     const members = ontology.instancesOf[uri] ?? []
+    // 이 Class 를 지우면 다른 Class 가 없는 인스턴스는 파일을 다시 열 때 인스턴스로 읽히지 않는다.
+    const orphaned = members.filter(u => ontology.instances[u].types.every(t => t === uri || !ontology.classes[t])).length
     const table = (uris, map, propType, direction) => (
       <PropTable uris={uris} map={map} type={propType} direction={direction}
                  onSelectProperty={onSelectProperty} {...links} />
@@ -269,18 +273,24 @@ export default function DetailPanel({ ontology, selectedItem, onSelectClass, onS
       <div className="detail-panel">
         <div className="detail-content">
           <Header type="class" kind="Class" label={getDisplayName(cls, lang)} uri={uri} showToast={showToast}
-                  onEdit={onEdit && (() => onEdit('class', uri))} onDelete={onDelete && (() => onDelete(uri, 'class'))} onClose={onClose} />
+                  onEdit={onEdit && (() => onEdit('class', uri))} onDelete={onDelete && (() => onDelete(uri, 'class'))}
+                  deleteWarning={orphaned > 0 ? `인스턴스 ${orphaned.toLocaleString()}개가 Class를 잃습니다.` : undefined} onClose={onClose} />
 
-          {comments.length > 0 && (
-            <Section title="설명">
-              {comments.map((c, i) => <p key={i} className="detail-comment">{c}</p>)}
-            </Section>
-          )}
-
-          {cls.superClasses.length > 0 && (
+          {onUpdateSchema ? (
+            <ClassEditor ontology={ontology} uri={uri} lang={lang} onChange={onUpdateSchema} />
+          ) : (
+            <>
+              {comments.length > 0 && (
+                <Section title="설명">
+                  {comments.map((c, i) => <p key={i} className="detail-comment">{c}</p>)}
+                </Section>
+              )}
+              {cls.superClasses.length > 0 && (
             <Section title="SuperClass">
               <TargetList uris={cls.superClasses} {...links} />
             </Section>
+          )}
+            </>
           )}
 
           {cls.subClasses.length > 0 && (
@@ -344,6 +354,10 @@ export default function DetailPanel({ ontology, selectedItem, onSelectClass, onS
         <Header type={isObj ? 'obj' : 'data'} kind={isObj ? 'Object Property' : 'Data Property'} label={getDisplayName(prop, lang)} uri={uri}
                 showToast={showToast} onEdit={onEdit && (() => onEdit(type, uri))} onDelete={onDelete && (() => onDelete(uri, type))} onClose={onClose} />
 
+        {onUpdateSchema ? (
+          <PropertyEditor ontology={ontology} uri={uri} type={type} lang={lang} onChange={onUpdateSchema} />
+        ) : (
+          <>
         {comments.length > 0 && (
           <Section title="설명">
             {comments.map((c, i) => <p key={i} className="detail-comment">{c}</p>)}
@@ -376,6 +390,8 @@ export default function DetailPanel({ ontology, selectedItem, onSelectClass, onS
               {prop.inverseOf.map(u => <li key={u} title={u}>{shorten(u, ontology.prefixes)}</li>)}
             </ul>
           </Section>
+        )}
+          </>
         )}
       </div>
     </div>

@@ -450,6 +450,9 @@ body {
 .text-btn--danger:hover { background: #FEE2E2; color: #B91C1C; }
 .delete-confirm { display: flex; align-items: center; gap: 2px; }
 .delete-confirm-msg { font-size: 12px; color: #DC2626; margin-right: 4px; }
+.delete-confirm-warn { flex: 1 0 100%; margin-bottom: 4px; font-size: 11.5px; line-height: 1.4; color: #B91C1C; text-align: right; white-space: normal; }
+.detail-actions:has(.delete-confirm-warn) { flex: 1 0 100%; justify-content: flex-end; }
+.delete-confirm:has(.delete-confirm-warn) { flex-wrap: wrap; justify-content: flex-end; }
 
 .detail-section { padding: 16px 0; }
 .detail-section + .detail-section { border-top: 1px solid var(--border); }
@@ -1554,3 +1557,10 @@ body { touch-action: manipulation; }
 .ie-chip-x { width: 18px; height: 18px; padding: 0; border: none; border-radius: 50%; background: none; color: inherit; font-size: 9px; cursor: pointer; opacity: 0.7; }
 .ie-chip-x:hover { background: rgba(220, 38, 38, 0.14); color: #DC2626; opacity: 1; }
 .ie-class-add { margin-top: 8px; color: var(--accent-d); font-weight: 600; }
+.ie-toggles { display: flex; flex-wrap: wrap; gap: 6px; }
+.ie-toggle {
+  padding: 4px 10px; border: 1px solid var(--border2); border-radius: 999px;
+  background: var(--surface); color: var(--text2); font-size: 11.5px; font-weight: 600; cursor: pointer;
+}
+.ie-toggle:hover { border-color: var(--accent); color: var(--accent-d); }
+.ie-toggle.is-on { background: var(--accent); border-color: var(--accent); color: #fff; }

@@ -55,6 +55,21 @@ function sortedLangCodes(langs) {
   return [...new Set(['en', 'ko', ...langs])].sort((a, b) => rank(a) - rank(b) || a.localeCompare(b))
 }
 
+// 그래프의 모양을 정하는 연결(Class 상하위, 속성의 Domain/Range)이 같은지. 이름·설명이 달라도 같다고 본다.
+function sameList(a, b) {
+  return a.length === b.length && a.every((x, i) => x === b[i])
+}
+function sameStructure(a, b) {
+  if (a.origin !== b.origin) return false
+  const same = (x, y, pick) => {
+    const keys = Object.keys(x)
+    return keys.length === Object.keys(y).length && keys.every(k => y[k] && pick(x[k]).every((l, i) => sameList(l, pick(y[k])[i])))
+  }
+  return same(a.classes, b.classes, c => [c.superClasses]) &&
+         same(a.objectProperties, b.objectProperties, p => [p.domains, p.ranges]) &&
+         same(a.dataProperties, b.dataProperties, p => [p.domains, p.ranges])
+}
+
 // 16px 선 아이콘
 const ICON_PATHS = {
   fit:     'M2 6V3a1 1 0 0 1 1-1h3 M10 2h3a1 1 0 0 1 1 1v3 M14 10v3a1 1 0 0 1-1 1h-3 M6 14H3a1 1 0 0 1-1-1v-3',
@@ -740,14 +755,21 @@ export default function GraphView({ ontology, selectedItem, onSelectClass, onSel
     restoreInstances()
   }
 
-  // 스키마(Class, 속성)가 바뀌었거나 다른 파일이면 그래프를 비우고, 인스턴스만 고친 거라면 그대로 두고 맞춘다.
-  const schemaRef = useRef(null)
+  // 파일이 바뀌거나 연결(상하위, Domain/Range)이 바뀌면 그래프를 다시 그리고, 이름·설명·인스턴스 내용만 바뀐 거라면
+  // 그래프는 그대로 두고 맞춘다.
+  const prevOntRef = useRef(null)
   useEffect(() => {
-    const schema = ontology ? [ontology.classes, ontology.objectProperties, ontology.dataProperties, ontology.origin] : null
-    const prev = schemaRef.current
-    schemaRef.current = schema
-    if (prev && schema && prev.every((x, i) => x === schema[i])) syncInstances()
-    else clearGraph()
+    const prev = prevOntRef.current
+    prevOntRef.current = ontology
+    if (prev && ontology && sameStructure(prev, ontology)) { syncInstances(); return }
+    clearGraph()
+    // 연결을 고친 경우에는 고른 항목으로 그래프를 다시 띄운다. (파일을 새로 열면 선택이 해제되어 해당 없음)
+    const sel = selectedItem
+    const cy = cyRef.current
+    if (!prev || !ontology || !sel || !cy || ontology.origin !== prev.origin) return
+    const isNode = sel.type === 'class' || sel.type === 'instance'
+    if (isNode && isEntity(ontology, sel.uri)) { selectedUriRef.current = sel.uri; buildNodeGraph(cy, ontology, sel.uri) }
+    else if (!isNode) buildPropGraph(cy, ontology, sel.uri, sel.type)
   }, [ontology]) // eslint-disable-line react-hooks/exhaustive-deps
   // 확장 범위는 파일을 새로 열 때만 버린다.
   useEffect(() => { scopeRef.current.clear() }, [ontology?.origin])
