@@ -336,7 +336,7 @@ export default function Sidebar({ ontology, selectedItem, onSelectClass, onSelec
         <div style={{ height: 8 }} />
       </div>
 
-      {ontology && activeTabDef?.addType && (
+      {ontology && onAdd && activeTabDef?.addType && (
         <button className="sidebar-add" onClick={() => onAdd(activeTabDef.addType)}>
           <span aria-hidden="true">+</span>
           {ADD_LABELS[activeTabDef.addType]}

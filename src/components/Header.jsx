@@ -11,7 +11,7 @@ function ArrowIcon({ flip }) {
   )
 }
 
-export default function Header({ ontology, fileName, onFileLoad, onExport, canUndo, canRedo, onUndo, onRedo, sidebarOpen, onToggleSidebar }) {
+export default function Header({ ontology, fileName, onFileLoad, onExport, canUndo, canRedo, onUndo, onRedo, sidebarOpen, onToggleSidebar, canEdit, editMode, onStartEdit, onFinishEdit, onCancelEdit }) {
   const inputRef = useRef(null)
 
   const handleFile = (e) => {
@@ -55,13 +55,32 @@ export default function Header({ ontology, fileName, onFileLoad, onExport, canUn
           </>
         )}
 
-        <button className="header-btn header-btn--primary"
-                onClick={() => inputRef.current.click()} title="TTL, OWL, N3 파일 열기">
-          열기
-        </button>
+        {!editMode && (
+          <button className="header-btn header-btn--primary"
+                  onClick={() => inputRef.current.click()} title="TTL, OWL, N3 파일 열기">
+            열기
+          </button>
+        )}
         <input ref={inputRef} type="file" accept=".ttl,.owl,.n3" style={{ display: 'none' }} onChange={handleFile} />
 
-        {ontology && (
+        {ontology && canEdit && !editMode && (
+          <button className="header-btn" onClick={onStartEdit} title="편집 모드 켜기">
+            편집
+          </button>
+        )}
+
+        {editMode && (
+          <>
+            <button className="header-btn" onClick={onCancelEdit} title="편집을 시작한 때의 상태로 되돌리고 끝내기">
+              취소
+            </button>
+            <button className="header-btn header-btn--done" onClick={onFinishEdit} title="지금 상태로 편집 끝내기">
+              편집 완료
+            </button>
+          </>
+        )}
+
+        {ontology && !editMode && (
           <button className="header-btn header-btn--soft" onClick={onExport} title="편집한 내용을 TTL 파일로 저장">
             내보내기
           </button>

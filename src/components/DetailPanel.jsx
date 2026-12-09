@@ -1,5 +1,6 @@
 import { useState } from 'react'
 import { getDisplayName, getComments, shorten, localName } from '../utils/ttlParser'
+import { InstanceTextEditor, InstanceDataEditor } from './InstanceEditor'
 
 function copyToClipboard(text, showToast) {
   navigator.clipboard.writeText(text).then(() => showToast('URI를 복사했습니다'))
@@ -173,7 +174,7 @@ function Header({ type, kind, label, uri, showToast, onEdit, onDelete, onClose }
   )
 }
 
-export default function DetailPanel({ ontology, selectedItem, onSelectClass, onSelectProperty, onSelectInstance, showToast, lang, onDelete, onEdit, onClose }) {
+export default function DetailPanel({ ontology, selectedItem, onSelectClass, onSelectProperty, onSelectInstance, showToast, lang, onDelete, onEdit, onClose, onUpdateInstance }) {
   if (!ontology || !selectedItem) return null
 
   const { type, uri } = selectedItem
@@ -185,6 +186,7 @@ export default function DetailPanel({ ontology, selectedItem, onSelectClass, onS
     const comments = getComments(inst, lang)
     const types = inst.types.filter(t => ontology.classes[t])
     const linkProps = { ontology, onSelectInstance, onSelectProperty, lang }
+    const editing = !!onUpdateInstance
 
     return (
       <div className="detail-panel">
@@ -192,7 +194,9 @@ export default function DetailPanel({ ontology, selectedItem, onSelectClass, onS
           <Header type="instance" kind="Instance" label={getDisplayName(inst, lang)} uri={uri}
                   showToast={showToast} onClose={onClose} />
 
-          {comments.length > 0 && (
+          {editing ? (
+            <InstanceTextEditor ontology={ontology} uri={uri} onChange={onUpdateInstance} />
+          ) : comments.length > 0 && (
             <Section title="설명">
               {comments.map((c, i) => <p key={i} className="detail-comment">{c}</p>)}
             </Section>
@@ -202,7 +206,12 @@ export default function DetailPanel({ ontology, selectedItem, onSelectClass, onS
             <TargetList uris={types} {...links} />
           </Section>
 
-          {inst.values.length > 0 && (
+          {editing && (
+            <InstanceDataEditor ontology={ontology} uri={uri} lang={lang} onChange={onUpdateInstance}
+                                onSelectInstance={onSelectInstance} />
+          )}
+
+          {!editing && inst.values.length > 0 && (
             <Section title="Data Values" count={inst.values.length}>
               <Capped items={inst.values}>
                 {shown => (
@@ -225,7 +234,7 @@ export default function DetailPanel({ ontology, selectedItem, onSelectClass, onS
             </Section>
           )}
 
-          {inst.out.length > 0 && (
+          {!editing && inst.out.length > 0 && (
             <Section title="Relations (Outbound)" count={inst.out.length}>
               <LinkTable links={inst.out} {...linkProps} />
             </Section>
@@ -255,7 +264,7 @@ export default function DetailPanel({ ontology, selectedItem, onSelectClass, onS
       <div className="detail-panel">
         <div className="detail-content">
           <Header type="class" kind="Class" label={getDisplayName(cls, lang)} uri={uri} showToast={showToast}
-                  onEdit={() => onEdit('class', uri)} onDelete={() => onDelete(uri, 'class')} onClose={onClose} />
+                  onEdit={onEdit && (() => onEdit('class', uri))} onDelete={onDelete && (() => onDelete(uri, 'class'))} onClose={onClose} />
 
           {comments.length > 0 && (
             <Section title="설명">
@@ -328,7 +337,7 @@ export default function DetailPanel({ ontology, selectedItem, onSelectClass, onS
     <div className="detail-panel">
       <div className="detail-content">
         <Header type={isObj ? 'obj' : 'data'} kind={isObj ? 'Object Property' : 'Data Property'} label={getDisplayName(prop, lang)} uri={uri}
-                showToast={showToast} onEdit={() => onEdit(type, uri)} onDelete={() => onDelete(uri, type)} onClose={onClose} />
+                showToast={showToast} onEdit={onEdit && (() => onEdit(type, uri))} onDelete={onDelete && (() => onDelete(uri, type))} onClose={onClose} />
 
         {comments.length > 0 && (
           <Section title="설명">

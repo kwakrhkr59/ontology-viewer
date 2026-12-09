@@ -1,6 +1,7 @@
 import { useState, useCallback, useRef, useMemo, useEffect } from 'react'
 import { parseTTLText, getAvailableLangs } from './utils/ttlParser'
 import { serializeToTTL } from './utils/ttlSerializer'
+import { applyInstanceEdit } from './utils/instanceEdit'
 import Header from './components/Header'
 import Sidebar from './components/Sidebar'
 import DetailPanel from './components/DetailPanel'
@@ -28,8 +29,8 @@ const DETAIL_MIN  = 280
 
 // 편집은 스키마만 바꾼다. 인스턴스와 보존 트리플은 크고 바뀌지 않으므로 함께 쓴다.
 function cloneOntology(ont) {
-  const { instances, instancesOf, extra, ...schema } = ont
-  return { ...JSON.parse(JSON.stringify(schema)), instances, instancesOf, extra }
+  const { instances, instancesOf, extra, origin, ...schema } = ont
+  return { ...JSON.parse(JSON.stringify(schema)), instances, instancesOf, extra, origin }
 }
 
 export default function App() {
@@ -43,6 +44,8 @@ export default function App() {
   const [lang, setLang]                 = useState('en')
   const [toast, setToast]               = useState({ msg: '', visible: false })
   const isMobile = useIsMobile()
+  const [editMode, setEditMode]         = useState(false)
+  const [dirty, setDirty]               = useState(false) // 내보내지 않은 변경이 있는지
   const [sidebarOpen, setSidebarOpen]   = useState(() => !window.matchMedia(MOBILE_QUERY).matches)
   const [detailOpen, setDetailOpen]     = useState(true)
   const [isDragging, setIsDragging]     = useState(false)
@@ -64,11 +67,13 @@ export default function App() {
 
   // 파일 로드 시 히스토리 초기화
   const resetOntology = useCallback((ont) => {
+    setDirty(false)
     setOntState({ past: [], present: ont, future: [] })
   }, [])
 
   // 뮤테이션 시 히스토리 자동 저장
   const setOntology = useCallback((updater) => {
+    setDirty(true)
     setOntState(prev => {
       const newPresent = typeof updater === 'function' ? updater(prev.present) : updater
       return {
@@ -159,6 +164,44 @@ export default function App() {
     document.addEventListener('mousemove', onMove)
     document.addEventListener('mouseup', onUp)
   }, [])
+
+  // 편집은 데스크톱에서만. 폰 화면이 되면 편집 모드를 끈다.
+  useEffect(() => { if (isMobile) setEditMode(false) }, [isMobile])
+
+  // 편집을 시작할 때의 상태를 기억해 두었다가, 취소하면 그 상태로 되돌린다.
+  const editBase = useRef(null)
+  const startEdit = useCallback(() => {
+    editBase.current = { state: ontState, dirty }
+    setEditMode(true)
+  }, [ontState, dirty])
+
+  const finishEdit = useCallback(() => {
+    setEditMode(false)
+    setEditModal(null)
+    editBase.current = null
+    if (dirty) showToast('편집을 마쳤습니다. 내보내기를 눌러야 파일로 저장됩니다')
+  }, [dirty, showToast])
+
+  const cancelEdit = useCallback(() => {
+    const base = editBase.current
+    if (base) {
+      setOntState(base.state)
+      setDirty(base.dirty)
+      setSelectedItem(null)
+      if (ontState.present !== base.state.present) showToast('편집을 취소했습니다')
+    }
+    editBase.current = null
+    setEditMode(false)
+    setEditModal(null)
+  }, [ontState, showToast])
+
+  // 변경한 뒤 내보내지 않고 창을 닫으면 잃게 되므로 한 번 묻는다.
+  useEffect(() => {
+    if (!dirty) return
+    const warn = e => { e.preventDefault(); e.returnValue = '' }
+    window.addEventListener('beforeunload', warn)
+    return () => window.removeEventListener('beforeunload', warn)
+  }, [dirty])
 
   // 폭이 바뀌어 폰 화면이 되면 서랍은 닫고, 데스크톱으로 돌아오면 다시 연다.
   const wasMobile = useRef(isMobile)
@@ -367,6 +410,11 @@ export default function App() {
     showToast('삭제했습니다')
   }, [showToast])
 
+  // 인스턴스의 이름·설명·값·관계를 고친다. 스키마는 그대로 두므로 그래프는 다시 그려지지 않는다.
+  const updateInstance = useCallback((uri, next) => {
+    setOntology(prev => ({ ...prev, ...applyInstanceEdit(prev, uri, next) }))
+  }, [])
+
   const updateClass = useCallback((uri, data) => {
     setOntology(prev => {
       const next = cloneOntology(prev)
@@ -471,6 +519,7 @@ export default function App() {
       : 'ontology_edited.ttl'
     a.click()
     URL.revokeObjectURL(url)
+    setDirty(false)
     showToast('TTL 파일로 내보냈습니다')
   }, [ontology, fileName, showToast])
 
@@ -501,7 +550,7 @@ export default function App() {
 
   return (
     <div
-      className={fullscreen ? 'app-root app-root--full' : 'app-root'}
+      className={['app-root', fullscreen && 'app-root--full', editMode && 'app-root--editing'].filter(Boolean).join(' ')}
       onDragEnter={handleDragEnter}
       onDragLeave={handleDragLeave}
       onDragOver={handleDragOver}
@@ -518,6 +567,11 @@ export default function App() {
         onRedo={redo}
         sidebarOpen={sidebarOpen}
         onToggleSidebar={() => setSidebarOpen(v => !v)}
+        canEdit={!isMobile}
+        editMode={editMode}
+        onStartEdit={startEdit}
+        onFinishEdit={finishEdit}
+        onCancelEdit={cancelEdit}
       />
 
       <div className={layoutClassName} style={layoutStyle}>
@@ -527,7 +581,7 @@ export default function App() {
           onSelectClass={handleSelectClass}
           onSelectProperty={handleSelectProperty}
           lang={lang}
-          onAdd={handleAdd}
+          onAdd={editMode ? handleAdd : undefined}
           onSelectInstance={handleSelectInstance}
         />
 
@@ -571,8 +625,9 @@ export default function App() {
                 onSelectInstance={handleSelectInstance}
                 showToast={showToast}
                 lang={lang}
-                onDelete={deleteItem}
-                onEdit={handleEditItem}
+                onDelete={editMode ? deleteItem : undefined}
+                onEdit={editMode ? handleEditItem : undefined}
+                onUpdateInstance={editMode ? updateInstance : undefined}
                 onClose={closeDetail}
               />
             </aside>
