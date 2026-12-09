@@ -128,9 +128,9 @@ export function InstanceTextEditor({ ontology, uri, onChange }) {
   const langs = useMemo(() => [...getAvailableLangs(ontology)], [ontology.classes, ontology.instances])
   return (
     <>
-      <TextList title="이름" items={model.labels} langs={langs} onChange={labels => update({ labels })}
+      <TextList title="Name" items={model.labels} langs={langs} onChange={labels => update({ labels })}
                 addLabel="이름 추가" placeholder="이름" />
-      <TextList title="설명" items={model.comments} langs={langs} multiline onChange={comments => update({ comments })}
+      <TextList title="Description" items={model.comments} langs={langs} multiline onChange={comments => update({ comments })}
                 addLabel="설명 추가" placeholder="설명" />
     </>
   )

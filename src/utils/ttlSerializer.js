@@ -114,6 +114,7 @@ export function serializeToTTL(ontology) {
     pairs.push(...targetPairs('rdfs:domain', prop.domains, prop.domainUnions, s))
     pairs.push(...targetPairs('rdfs:range', prop.ranges, prop.rangeUnions, s))
     prop.inverseOf.forEach(inv => pairs.push(['owl:inverseOf', s(inv)]))
+    ;(prop.superProps ?? []).filter(u => objectProperties[u]).forEach(sup => pairs.push(['rdfs:subPropertyOf', s(sup)]))
     block(out, s(prop.uri), pairs)
   }
 
@@ -124,6 +125,7 @@ export function serializeToTTL(ontology) {
     prop.comments.forEach(c => pairs.push(['rdfs:comment', lit(c.value, c.lang)]))
     pairs.push(...targetPairs('rdfs:domain', prop.domains, prop.domainUnions, s))
     pairs.push(...targetPairs('rdfs:range', prop.ranges, prop.rangeUnions, s, 'rdfs:Datatype'))
+    ;(prop.superProps ?? []).filter(u => dataProperties[u]).forEach(sup => pairs.push(['rdfs:subPropertyOf', s(sup)]))
     block(out, s(prop.uri), pairs)
   }
 

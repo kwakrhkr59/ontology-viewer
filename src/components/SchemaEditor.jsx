@@ -8,9 +8,9 @@ function TextFields({ item, ontology, patch }) {
   const langs = useMemo(() => [...getAvailableLangs(ontology)], [ontology.classes, ontology.instances]) // eslint-disable-line react-hooks/exhaustive-deps
   return (
     <>
-      <TextList title="이름" items={item.labels} langs={langs} onChange={labels => patch({ labels })}
+      <TextList title="Name" items={item.labels} langs={langs} onChange={labels => patch({ labels })}
                 addLabel="이름 추가" placeholder="이름" />
-      <TextList title="설명" items={item.comments} langs={langs} multiline onChange={comments => patch({ comments })}
+      <TextList title="Description" items={item.comments} langs={langs} multiline onChange={comments => patch({ comments })}
                 addLabel="설명 추가" placeholder="설명" />
     </>
   )
@@ -75,7 +75,7 @@ export function ClassEditor({ ontology, uri, lang, onChange }) {
 export function PropertyEditor({ ontology, uri, type, lang, onChange }) {
   const isObj = type === 'objectProperty'
   const prop  = isObj ? ontology.objectProperties[uri] : ontology.dataProperties[uri]
-  const base  = { labels: prop.labels, comments: prop.comments, domains: prop.domains, ranges: prop.ranges }
+  const base  = { labels: prop.labels, comments: prop.comments, domains: prop.domains, ranges: prop.ranges, superProps: prop.superProps ?? [] }
   if (isObj) { base.inverseOf = prop.inverseOf; base.characteristics = prop.characteristics }
   const patch = p => onChange(type, uri, { ...base, ...p })
   const classOptions = useClassOptions(ontology, lang)
@@ -83,9 +83,22 @@ export function PropertyEditor({ ontology, uri, type, lang, onChange }) {
   const others = Object.values(ontology.objectProperties).filter(p => p.uri !== uri)
     .sort((a, b) => getDisplayName(a, lang).localeCompare(getDisplayName(b, lang)))
 
+  const sameKind = Object.values(isObj ? ontology.objectProperties : ontology.dataProperties)
+  const blocked = new Set([uri])
+  for (let grew = true; grew;) {            // 자기 하위 속성은 상위로 고를 수 없다(순환 방지)
+    grew = false
+    sameKind.forEach(p => { if (!blocked.has(p.uri) && (p.superProps ?? []).some(s => blocked.has(s))) { blocked.add(p.uri); grew = true } })
+  }
+  const superOptions = sameKind.filter(p => !blocked.has(p.uri))
+    .map(p => ({ uri: p.uri, label: getDisplayName(p, lang) }))
+    .sort((a, b) => a.label.localeCompare(b.label))
+
   return (
     <>
       <TextFields item={prop} ontology={ontology} patch={patch} />
+      <ChipEditor title="SuperProperty" values={prop.superProps ?? []} options={superOptions}
+                  labelOf={u => { const p = (isObj ? ontology.objectProperties : ontology.dataProperties)[u]; return p ? getDisplayName(p, lang) : shorten(u, ontology.prefixes) }}
+                  onChange={superProps => patch({ superProps })} />
       <ChipEditor title="Domain" values={prop.domains} options={classOptions} labelOf={className}
                   onChange={domains => patch({ domains })} />
       {isObj ? (

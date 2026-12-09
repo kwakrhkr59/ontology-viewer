@@ -1,32 +1,44 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { getDisplayName } from '../utils/ttlParser'
+import { RenameInput, RowActions, ConfirmRow, useRowEdit } from './RowEdit'
 
 const PAGE = 100          // 한 묶음에서 한 번에 보여주는 수
 const SEARCH_LIMIT = 200  // 검색 결과 한도
 const NO_CLASS = '__none__'
 
-function InstanceRow({ inst, lang, selected, onSelect, indent, sub }) {
+function InstanceRow({ inst, lang, selected, onSelect, indent, sub, edit }) {
   const ref = useRef(null)
+  const row = useRowEdit({ blocked: edit?.renameBlocked, onBlocked: edit?.onRenameBlocked })
+  const name = getDisplayName(inst, lang)
   useEffect(() => {
     if (selected) ref.current?.scrollIntoView({ block: 'nearest' })
   }, [selected])
 
   return (
+    <div>
     <div ref={ref} className={`list-item${selected ? ' selected' : ''}`} style={{ paddingLeft: indent }}
          onClick={() => onSelect(inst.uri)}
          onKeyDown={e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); onSelect(inst.uri) } }}
          tabIndex={0} title={inst.uri}>
       <span className="tree-instance-dot" />
       <span className="list-item-text">
-        <span className="list-item-label">{getDisplayName(inst, lang)}</span>
+        {row.renaming
+          ? <RenameInput initial={name} onSave={v => edit.onRename(inst.uri, v)} onClose={row.stopRename} />
+          : <span className="list-item-label" onDoubleClick={edit ? (e => { e.stopPropagation(); row.startRename() }) : undefined}>{name}</span>}
         {(sub || inst.hint) && <span className="list-item-sub">{[inst.hint, sub].filter(Boolean).join(' · ')}</span>}
       </span>
+      {edit && !row.renaming && <RowActions onRename={row.startRename} onDelete={row.askDelete} />}
+    </div>
+    {row.confirming && (
+      <ConfirmRow name={name} indent={indent}
+                  onConfirm={() => { row.cancelDelete(); edit.onDelete(inst.uri, 'instance') }} onCancel={row.cancelDelete} />
+    )}
     </div>
   )
 }
 
 // 인스턴스를 소속 Class 별로 묶어 보여준다. 수가 많아 묶음은 접어 두고 나눠서 그린다.
-export default function InstanceList({ ontology, query, lang, selectedUri, onSelect }) {
+export default function InstanceList({ ontology, query, lang, selectedUri, onSelect, edit }) {
   const [open, setOpen]     = useState(() => new Set())
   const [limits, setLimits] = useState({})
   const { classes, instances, instancesOf } = ontology
@@ -72,7 +84,7 @@ export default function InstanceList({ ontology, query, lang, selectedUri, onSel
       <>
         {found.slice(0, SEARCH_LIMIT).map(inst => (
           <InstanceRow key={inst.uri} inst={inst} lang={lang} indent={14} selected={selectedUri === inst.uri}
-                       onSelect={onSelect}
+                       onSelect={onSelect} edit={edit}
                        sub={inst.types.filter(t => classes[t]).map(t => getDisplayName(classes[t], lang)).join(', ')} />
         ))}
         {found.length > SEARCH_LIMIT && (
@@ -105,7 +117,7 @@ export default function InstanceList({ ontology, query, lang, selectedUri, onSel
           <div className="tree-children" style={{ '--guide-x': '18px' }}>
             {group.items.slice(0, limit).map(inst => (
               <InstanceRow key={inst.uri} inst={inst} lang={lang} indent={32}
-                           selected={selectedUri === inst.uri} onSelect={onSelect} />
+                           selected={selectedUri === inst.uri} onSelect={onSelect} edit={edit} />
             ))}
             {group.items.length > limit && (
               <button className="list-more" onClick={() => setLimits(prev => ({ ...prev, [group.key]: limit + PAGE }))}>
