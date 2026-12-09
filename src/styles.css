@@ -422,7 +422,7 @@ body {
 }
 .detail-content { padding: 0 20px 32px; }
 
-.detail-header { margin: 0 -20px; padding: 14px 20px 16px; background: var(--surface2); border-bottom: 1px solid var(--border); }
+.detail-header { position: sticky; top: 0; z-index: 5; margin: 0 -20px; padding: 14px 20px 16px; background: var(--surface2); border-bottom: 1px solid var(--border); }
 .detail-topline { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 4px; min-height: 30px; }
 .detail-actions { display: flex; align-items: center; gap: 4px; margin-left: auto; white-space: nowrap; }
 .detail-actions button { flex-shrink: 0; }
