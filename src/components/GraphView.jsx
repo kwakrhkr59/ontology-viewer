@@ -68,6 +68,10 @@ const ICON_PATHS = {
   text:    'M3 4.5V3h10v1.5 M8 3v10 M6 13h4',
   info:    'M8 6.5v7 M8 2.8h.01',
   chevron: 'M10 3.5L5.5 8l4.5 4.5',
+  plus:    'M8 3.5v9 M3.5 8h9',
+  minus:   'M3.5 8h9',
+  expand:  'M9.5 2.5h4v4 M13.5 2.5L9.5 6.5 M6.5 13.5h-4v-4 M2.5 13.5l4-4',
+  shrink:  'M13.5 6.5h-4v-4 M9.5 6.5l4-4 M2.5 9.5h4v4 M6.5 9.5l-4 4',
 }
 function Icon({ name, size = 16 }) {
   return (
@@ -78,13 +82,13 @@ function Icon({ name, size = 16 }) {
   )
 }
 const DEFAULT_STYLE = { bg: '#FFFFFF', border: '#10B981' }
-const FULL_GRAPH_WARN_THRESHOLD = 150
 const BESIDE_GAP = 260 // 이어지지 않는 항목을 더할 때 기존 그래프와 띄우는 거리
+const FULL_PAGE_SIZE = 5  // 전체 그래프에서 인스턴스를 켤 때 Class 마다 붙이는 수
+const RING_X = 105, RING_Y = 80 // 그때 Class 둘레에 인스턴스를 놓는 타원의 반지름
 const PAGE_SIZE = 8       // 한 번에 펼치는 이웃 수. 더 있으면 "+N" 더보기 노드로 남긴다.
 const MORE_SIZE = 30
 const INSTANCE_SIZE = 20
 const DATATYPE_SIZE = 24
-const FULL_INSTANCE_LIMIT = 300 // 전체 그래프에 함께 그리는 인스턴스 수의 한도
 const BOX_W = 100         // 노드(라벨 포함) 사이 최소 간격. 이보다 가까우면 겹친 것으로 본다.
 const BOX_H = 68
 const BASE_OWNER = '__base__'      // 최초 뷰(선택/전체 그래프)에서 그려진 요소의 소유자
@@ -292,8 +296,10 @@ function buildColorMap(ont, mode) {
   return { map, roots }
 }
 
-export default function GraphView({ ontology, selectedItem, onSelectClass, onSelectProperty, onSelectInstance, onClearSelection, onReset, detailVisible, showToast, lang, onLangChange, availableLangs }) {
+export default function GraphView({ ontology, selectedItem, onSelectClass, onSelectProperty, onSelectInstance, onClearSelection, onReset, detailVisible, showToast, lang, onLangChange, availableLangs, fullscreen, onToggleFullscreen }) {
   const containerRef        = useRef(null)
+  const containerSizeRef    = useRef(null)
+  const keepTimerRef        = useRef(null)
   const containerLeftRef    = useRef(null)
   const cyRef               = useRef(null)
   const layoutIdx           = useRef(0)
@@ -315,8 +321,14 @@ export default function GraphView({ ontology, selectedItem, onSelectClass, onSel
 
   const [colorMode, setColorMode]                       = useState('none')
   const [curLayout, setCurLayout]                       = useState(LAYOUTS[0])
-  const [awaitingFullGraphConfirm, setAwaitingFullGraphConfirm] = useState(false)
   const [infoOpen, setInfoOpen]                         = useState(false)
+  const [barShown, setBarShown]                         = useState(false)
+  const barTimerRef                                     = useRef(null)
+  const showBar = () => { clearTimeout(barTimerRef.current); setBarShown(true) }
+  const hideBar = (delay) => {
+    clearTimeout(barTimerRef.current)
+    barTimerRef.current = setTimeout(() => setBarShown(false), delay)
+  }
   const [openMenu, setOpenMenu]                         = useState(null) // 'layout' | 'color' | null
   const toolbarRef                                      = useRef(null)
   const legendRef                                       = useRef(null)
@@ -328,6 +340,9 @@ export default function GraphView({ ontology, selectedItem, onSelectClass, onSel
   const [hasGraph, setHasGraph]                         = useState(false)
   const [showInstances, setShowInstances]               = useState(true)
   const showInstancesRef                                = useRef(true)
+  const restoreInstancesRef                             = useRef(false)
+  const fullViewRef                                     = useRef(false) // 지금 그래프가 전체 그래프인지
+  const spreadRef                                       = useRef(null)  // 인스턴스 자리를 내려고 Class 를 옮긴 거리
   const hasInstances = !!ontology && Object.keys(ontology.instances).length > 0
   const hasDataProps = !!ontology && Object.keys(ontology.dataProperties).length > 0
 
@@ -418,7 +433,7 @@ export default function GraphView({ ontology, selectedItem, onSelectClass, onSel
     }
     container.addEventListener('wheel', handleWheel, { passive: false })
 
-    // 클릭 한 번으로 선택 + 확장. 이미 선택된 노드를 다시 클릭하면 접기(확장할 이웃이 있으면 추가 확장).
+    // 클릭은 선택(상세 보기), 더블클릭은 펼치기/접기. "+N" 은 버튼이라 한 번에 펼친다.
     cy.on('tap', 'node', e => {
       const id = e.target.id()
       if (e.target.data('isMore')) {
@@ -428,23 +443,23 @@ export default function GraphView({ ontology, selectedItem, onSelectClass, onSel
       if (!isEntity(ontologyRef.current, id)) return
       if (busyRef.current) return // 애니메이션 중의 연타는 무시
 
-      const wasSelected = selectedUriRef.current === id
-      if (wasSelected) {
-        toggleExpand(id)
-        return
-      }
       selectedUriRef.current = id
       highlightRef.current = null
       e.target.stop() // 눌림 반동이 이전 크기로 되돌아가려 하므로 멈추고 바로 선택 크기로 키운다
       setFocus([id])
       selectNode(id)
-      const expandIfAny = () => {
-        const node = cy.getElementById(id)
-        if (node.data('hidden') > 0 || node.data('hiddenEdges') > 0) expandNode(id)
-        else keepInView(cy, node)
-      }
-      if (detailVisibleRef.current) expandIfAny()
-      else afterResize(cy, expandIfAny)
+      // 상세 패널에 가려지면 화면 안으로 옮긴다. 더블클릭을 방해하지 않도록 잠깐 기다린다.
+      clearTimeout(keepTimerRef.current)
+      keepTimerRef.current = setTimeout(() => {
+        if (!cy.destroyed() && !busyRef.current) keepInView(cy, cy.getElementById(id))
+      }, 300)
+    })
+
+    cy.on('dbltap', 'node', e => {
+      const id = e.target.id()
+      if (!isEntity(ontologyRef.current, id) || busyRef.current) return
+      clearTimeout(keepTimerRef.current)
+      toggleExpand(id)
     })
 
     // 우클릭(터치는 길게 누르기): 확장 범위 메뉴
@@ -488,9 +503,9 @@ export default function GraphView({ ontology, selectedItem, onSelectClass, onSel
     cy.on('tap', 'edge', e => {
       if (e.target.hasClass('subclass') || e.target.hasClass('type')) return
       const propUri = e.target.data('propUri')
-      if (propUri && ontologyRef.current?.objectProperties[propUri]) {
-        onSelectPropertyRef.current(propUri, 'objectProperty')
-      }
+      const ont = ontologyRef.current
+      if (ont?.objectProperties[propUri]) onSelectPropertyRef.current(propUri, 'objectProperty')
+      else if (ont?.dataProperties[propUri]) onSelectPropertyRef.current(propUri, 'dataProperty')
     })
 
     const ro = new ResizeObserver(() => syncSize(cy))
@@ -654,6 +669,14 @@ export default function GraphView({ ontology, selectedItem, onSelectClass, onSel
       : { x: (bb.x1 + bb.x2) / 2, y: bb.y2 + BESIDE_GAP }
   }
 
+  // 전체 그래프 때문에 꺼 둔 인스턴스를 다시 켠다.
+  function restoreInstances() {
+    if (!restoreInstancesRef.current) return
+    restoreInstancesRef.current = false
+    showInstancesRef.current = true
+    setShowInstances(true)
+  }
+
   // 그래프에 띄운 것을 모두 걷어낸다.
   function clearGraph() {
     genRef.current++
@@ -668,8 +691,10 @@ export default function GraphView({ ontology, selectedItem, onSelectClass, onSel
     highlightRef.current = null
     setActionNode(null)
     setScopeMenu(null)
-    setAwaitingFullGraphConfirm(false)
     setHasGraph(false)
+    fullViewRef.current = false
+    spreadRef.current = null
+    restoreInstances()
   }
 
   useEffect(() => { clearGraph() }, [ontology]) // eslint-disable-line react-hooks/exhaustive-deps
@@ -684,7 +709,12 @@ export default function GraphView({ ontology, selectedItem, onSelectClass, onSel
     const prev = containerLeftRef.current
     containerLeftRef.current = left
     cy.resize()
-    if (prev !== null && prev !== left) cy.panBy({ x: prev - left, y: 0 })
+    const size = { w: cy.width(), h: cy.height() }
+    const old  = containerSizeRef.current
+    containerSizeRef.current = size
+    // 높이까지 바뀌면 전체화면이나 창 크기 변화이므로, 보던 가운데를 유지한다.
+    if (old && old.h !== size.h) cy.panBy({ x: (size.w - old.w) / 2, y: (size.h - old.h) / 2 })
+    else if (prev !== null && prev !== left) cy.panBy({ x: prev - left, y: 0 })
   }
 
   // 상세 패널이 열려 그래프가 좁아진 다음에 실행
@@ -902,25 +932,6 @@ export default function GraphView({ ontology, selectedItem, onSelectClass, onSel
       }))
     })
 
-    if (showInstancesRef.current) {
-      // Class 마다 번갈아 뽑아 한 Class 가 한도를 다 차지하지 않게 한다.
-      const groups = Object.keys(ont.classes).map(c => ont.instancesOf[c] ?? []).filter(g => g.length)
-      const picked = new Set()
-      for (let i = 0; picked.size < FULL_INSTANCE_LIMIT && groups.some(g => i < g.length); i++) {
-        for (const g of groups) {
-          if (i < g.length && picked.size < FULL_INSTANCE_LIMIT) picked.add(g[i])
-        }
-      }
-      picked.forEach(id => {
-        const inst = ont.instances[id]
-        nodes.set(id, nodeSpec(id, ont))
-        inst.types.forEach(t => { if (ont.classes[t]) edges.push(typeEdge(id, t)) })
-        inst.out.forEach(({ p, id: o }) => {
-          if (picked.has(o)) edges.push(assertionEdge(ont, p, id, o))
-        })
-      })
-    }
-
     applyGraph(cy, [...new Map([...nodes.values(), ...edges].map(el => [el.data.id, el])).values()])
   }
 
@@ -964,6 +975,8 @@ export default function GraphView({ ontology, selectedItem, onSelectClass, onSel
     const gen = ++genRef.current
     busyRef.current = true
     hoveredRef.current = null
+    fullViewRef.current = false
+    spreadRef.current = null
     cy.stop()
     cy.elements().stop()
     cy.elements('.leaving').remove()
@@ -1473,6 +1486,148 @@ export default function GraphView({ ontology, selectedItem, onSelectClass, onSel
     }, 220 * MOTION + 30)
   }
 
+  // 전체 그래프의 Class 둘레에 인스턴스를 조금씩 붙인다. 남은 수는 +N 으로 둔다.
+  // 붙일 자리가 나도록 Class 간격을 벌리고(상대 배치는 유지), 선은 Class 와의 연결만 그린다.
+  function attachInstances() {
+    const cy  = cyRef.current
+    const ont = ontologyRef.current
+    const startPos = new Map(cy.nodes().map(n => [n.id(), { ...n.position() }]))
+
+    const groups = cy.nodes().not('.leaving').map(node => {
+      const uri = node.id()
+      const ids = [...scopedNeighbors(ont, uri).nodeIds].filter(id => ont.instances[id])
+      return { uri, ids, page: ids.filter(id => !startPos.has(id)).slice(0, FULL_PAGE_SIZE) }
+    }).filter(g => g.page.length)
+    if (!groups.length) { refreshHidden(); updateActionNode(); return }
+
+    const placed = spreadFor(startPos, new Set(groups.map(g => g.uri)))
+    spreadRef.current = new Map([...startPos].map(([id, p]) => {
+      const q = placed.get(id)
+      return [id, { x: q.x - p.x, y: q.y - p.y }]
+    }))
+
+    const shown = new Set(groups.flatMap(g => g.page)) // 여러 Class 에 속한 인스턴스는 한 번만 그린다
+    const exists = id => startPos.has(id) || shown.has(id)
+    const nodes = []
+    const edges = new Map()
+    const done = new Set()
+
+    groups.forEach(({ uri, ids, page }) => {
+      const fresh = page.filter(id => !done.has(id))
+      fresh.forEach(id => done.add(id))
+      const rest = ids.filter(id => !exists(id)).length
+      const moreId = `more::${uri}`, moreEdgeId = `more_edge::${uri}`
+      const addMore = rest > 0 && cy.getElementById(moreId).empty()
+      const newIds = addMore ? [...fresh, moreId] : fresh
+
+      const center = placed.get(uri)
+      newIds.forEach((id, i) => {
+        const angle = -Math.PI / 2 + (2 * Math.PI * i) / newIds.length
+        placed.set(id, { x: center.x + RING_X * Math.cos(angle), y: center.y + RING_Y * Math.sin(angle) })
+      })
+      nodes.push(...fresh.map(id => ({ ...nodeSpec(id, ont), position: { ...placed.get(id) } })))
+      if (addMore) {
+        nodes.push({ data: { id: moreId, label: `+${rest}`, isMore: true, parentUri: uri }, classes: 'more', position: { ...placed.get(moreId) } })
+        edges.set(moreEdgeId, { data: { id: moreEdgeId, source: uri, target: moreId, label: '' }, classes: 'more-edge' })
+      }
+
+      // 접기(−)로 걷을 수 있게 Class 의 확장으로 등록한다.
+      const owned = new Set(expansionsRef.current.get(uri))
+      const mine = new Set(page)
+      page.forEach(id => owned.add(id))
+      scopedNeighbors(ont, uri).edges.forEach(e => {
+        if (!e.data.id.startsWith('ty_') || !mine.has(e.data.source)) return
+        edges.set(e.data.id, e)
+        owned.add(e.data.id)
+      })
+      if (addMore) { owned.add(moreId); owned.add(moreEdgeId) }
+      owned.forEach(id => {
+        if (!ownersRef.current.has(id)) ownersRef.current.set(id, new Set())
+        ownersRef.current.get(id).add(uri)
+      })
+      expansionsRef.current.set(uri, owned)
+      cy.getElementById(uri).addClass('expanded')
+    })
+
+    // 수백 개를 하나씩 튀어나오게 하면 화면이 멈춘다. Class 가 자리를 비키고 나면 한꺼번에 서서히 띄운다.
+    const classes = cy.nodes()
+    const added = cy.add([...nodes, ...edges.values()])
+    added.addClass('spawning').style('opacity', 0)
+    refreshHidden()
+
+    const gen = genRef.current
+    const move = 450 * MOTION, fade = 300 * MOTION
+    busyRef.current = true
+    classes.forEach(n => n.animate({ position: placed.get(n.id()) }, { duration: move, easing: 'ease-in-out-cubic' }))
+    fitPoints(cy, [...placed.values()])
+    setTimeout(() => {
+      if (genRef.current !== gen) return
+      added.animate({ style: { opacity: 1 } }, { duration: fade, queue: false })
+    }, move)
+    setTimeout(() => {
+      if (genRef.current !== gen) return
+      added.removeStyle('opacity')
+      added.removeClass('spawning')
+      busyRef.current = false
+      applyDim()
+      updateActionNode()
+    }, move + fade + 60)
+  }
+
+  // 인스턴스 고리가 들어갈 만큼 겹치는 Class 를 서로 밀어낸 위치를 구한다.
+  function spreadFor(startPos, ringed) {
+    const pos = new Map([...startPos].map(([id, p]) => [id, { ...p }]))
+    const list = [...pos].map(([id, p]) => ({ p, r: ringed.has(id) ? RING_X + 20 : 45 }))
+    for (let iter = 0; iter < 300; iter++) {
+      let moved = false
+      for (let i = 0; i < list.length; i++) {
+        for (let j = i + 1; j < list.length; j++) {
+          const a = list[i], b = list[j]
+          const dx = b.p.x - a.p.x, dy = b.p.y - a.p.y
+          const dist = Math.hypot(dx, dy) || 1
+          const gap = a.r + b.r - dist
+          if (gap <= 1) continue
+          moved = true
+          const ux = dx / dist, uy = dist === 1 && !dx ? 1 : dy / dist
+          a.p.x -= ux * gap / 2; a.p.y -= uy * gap / 2
+          b.p.x += ux * gap / 2; b.p.y += uy * gap / 2
+        }
+      }
+      if (!moved) break
+    }
+    return pos
+  }
+
+  // 벌려 둔 Class 를 제자리로 모은다. 그 사이에 옮긴 만큼은 그대로 둔다.
+  function gatherClasses() {
+    const cy = cyRef.current
+    const offsets = spreadRef.current
+    spreadRef.current = null
+    if (!cy || !offsets) return
+
+    const gen = genRef.current
+    const targets = cy.nodes().map(n => {
+      const p = n.position(), d = offsets.get(n.id()) ?? { x: 0, y: 0 }
+      return { n, to: { x: p.x - d.x, y: p.y - d.y } }
+    })
+    busyRef.current = true
+    targets.forEach(({ n, to }) => n.animate({ position: to }, { duration: 450 * MOTION, easing: 'ease-in-out-cubic' }))
+    fitPoints(cy, targets.map(t => t.to))
+    setTimeout(() => {
+      if (genRef.current !== gen) return
+      busyRef.current = false
+      updateActionNode()
+    }, 450 * MOTION + 60)
+  }
+
+  // 주어진 위치들이 모두 보이도록 카메라를 옮긴다.
+  function fitPoints(cy, points) {
+    if (!points.length) return
+    const xs = points.map(p => p.x), ys = points.map(p => p.y)
+    const x1 = Math.min(...xs) - 50, y1 = Math.min(...ys) - 40
+    focusCamera(cy, { x1, y1, w: Math.max(...xs) + 50 - x1, h: Math.max(...ys) + 60 - y1 }, true)
+  }
+
   // 인스턴스와 그에 딸린 선만 지운다. 나머지 노드, 배치, 화면 위치는 그대로 둔다.
   function removeInstances() {
     const cy  = cyRef.current
@@ -1523,6 +1678,7 @@ export default function GraphView({ ontology, selectedItem, onSelectClass, onSel
       applyDim()
       updateActionNode()
       setHasGraph(cy.elements().nonempty())
+      gatherClasses()
     }
     if (leaving.empty()) { done(); return }
 
@@ -1698,6 +1854,7 @@ export default function GraphView({ ontology, selectedItem, onSelectClass, onSel
     // 애니메이션 없이 새 배치를 계산하고 겹침을 풀어 목표 위치를 얻은 뒤, 현재 위치에서 목표로 부드럽게 이동한다.
     const gen = genRef.current
     const startPos = new Map(cy.nodes().map(n => [n.id(), { ...n.position() }]))
+    spreadRef.current = null // 새로 정렬한 자리가 기준이 된다
     runLayoutSync(cy)
     const pos = new Map(cy.nodes().map(n => [n.id(), { ...n.position() }]))
     separate(pos, new Set(pos.keys()), null)
@@ -1744,46 +1901,60 @@ export default function GraphView({ ontology, selectedItem, onSelectClass, onSel
     if (cyRef.current?.elements().length) runLayout(cyRef.current)
   }
 
-  const handleFullGraph = useCallback(() => {
+  // 전체 그래프는 Class 와 속성만 그린다. 인스턴스를 켜 두었으면 잠시 끄고, 초기화하면 되돌린다.
+  const handleFullGraph = () => {
     const cy  = cyRef.current
     const ont = ontologyRef.current
     if (!cy || !ont) return
 
-    const classCount    = Object.keys(ont.classes).length
-    const instanceCount = showInstancesRef.current ? Object.keys(ont.instances).length : 0
-    const nodeCount = classCount + Math.min(instanceCount, FULL_INSTANCE_LIMIT)
-    if (nodeCount > FULL_GRAPH_WARN_THRESHOLD && !awaitingFullGraphConfirm) {
-      setAwaitingFullGraphConfirm(true)
-      showToast(`노드가 ${nodeCount}개입니다. 한 번 더 클릭하면 표시합니다`)
-      return
+    if (showInstancesRef.current) {
+      restoreInstancesRef.current = true
+      showInstancesRef.current = false
+      setShowInstances(false)
     }
-
-    setAwaitingFullGraphConfirm(false)
     selectedUriRef.current = null
     buildFullGraph(cy, ont)
-    showToast(instanceCount > FULL_INSTANCE_LIMIT
-      ? `인스턴스 ${instanceCount.toLocaleString()}개 중 ${FULL_INSTANCE_LIMIT}개만 표시합니다`
-      : '전체 그래프를 표시합니다')
-  }, [showToast, awaitingFullGraphConfirm]) // eslint-disable-line react-hooks/exhaustive-deps
+    fullViewRef.current = true
+    showToast('전체 그래프를 표시합니다')
+  }
 
-  // 인스턴스 보이기/숨기기. 지금 보고 있는 화면을 같은 기준으로 다시 그린다.
-  // 그래프를 다시 그리지 않는다. 켜면 그대로 두고(클릭할 때 펼쳐짐), 끄면 인스턴스만 걷어낸다.
+  // 그래프를 다시 그리지 않는다. 켜면 부분 그래프는 그대로 두고(더블클릭할 때 펼쳐짐) 전체 그래프에는
+  // 바로 붙인다. 끄면 인스턴스만 걷어낸다.
   const handleToggleInstances = () => {
     if (busyRef.current) return
     const next = !showInstancesRef.current
     showInstancesRef.current = next
     setShowInstances(next)
     setScopeMenu(null)
-    setAwaitingFullGraphConfirm(false)
+    restoreInstancesRef.current = false // 직접 고른 값이 우선
 
     if (!cyRef.current || !ontologyRef.current) return
-    if (next) {
+    if (!next) removeInstances()
+    else if (fullViewRef.current) attachInstances()
+    else {
       refreshHidden()
       updateActionNode()
-    } else {
-      removeInstances()
     }
   }
+
+  // 화면 가운데를 기준으로 확대/축소
+  const handleZoom = (factor) => {
+    const cy = cyRef.current
+    if (!cy) return
+    cy.stop()
+    cy.animate(
+      { zoom: { level: Math.min(cy.maxZoom(), Math.max(cy.minZoom(), cy.zoom() * factor)), renderedPosition: { x: cy.width() / 2, y: cy.height() / 2 } } },
+      { duration: 220 * MOTION, easing: 'ease-out-cubic' }
+    )
+  }
+
+  // 전체화면에 들어가면 도구줄을 잠깐 보여준 뒤 접는다.
+  useEffect(() => {
+    if (!fullscreen) return
+    showBar()
+    hideBar(900)
+    return () => clearTimeout(barTimerRef.current)
+  }, [fullscreen]) // eslint-disable-line react-hooks/exhaustive-deps
 
   const handleSelectColor = (mode) => {
     setOpenMenu(null)
@@ -1792,8 +1963,15 @@ export default function GraphView({ ontology, selectedItem, onSelectClass, onSel
 
 
   return (
-    <div className="graph-area">
-      <div className="graph-toolbar" ref={toolbarRef}>
+    <div className={fullscreen ? 'graph-area graph-area--full' : 'graph-area'}>
+      {fullscreen && <div className="gt-hotzone" onMouseEnter={showBar} onMouseLeave={() => hideBar(400)} />}
+      <div className={`graph-toolbar${barShown || openMenu ? ' is-shown' : ''}`} ref={toolbarRef}
+           onMouseEnter={fullscreen ? showBar : undefined} onMouseLeave={fullscreen ? () => hideBar(500) : undefined}>
+        {fullscreen && (
+          <button className="gt-handle" title="도구줄 펼치기" aria-label="도구줄 펼치기" onClick={showBar}>
+            <Icon name="chevron" size={12} />
+          </button>
+        )}
         <div className="gt-group">
           <button className="gt-row" onClick={handleFit} disabled={!ontology}
                   title="화면 크기에 맞게 보기">
@@ -1895,11 +2073,11 @@ export default function GraphView({ ontology, selectedItem, onSelectClass, onSel
               <span className="gt-value">{showInstances ? 'on' : 'off'}</span>
             </button>
           )}
-          <button className={`gt-row${awaitingFullGraphConfirm ? ' gt-row--warn' : ''}`}
+          <button className="gt-row"
                   onClick={handleFullGraph} disabled={!ontology}
                   title="모든 클래스와 관계 보기">
             <Icon name="graph" />
-            <span className="gt-row-label">{awaitingFullGraphConfirm ? '한 번 더 클릭' : '전체 그래프'}</span>
+            <span className="gt-row-label">전체 그래프</span>
           </button>
         </div>
       </div>
@@ -1941,6 +2119,19 @@ export default function GraphView({ ontology, selectedItem, onSelectClass, onSel
           <ScopeMenu menu={scopeMenu} onToggle={toggleScope} onClose={closeScopeMenu} />
         )}
 
+        <div className="graph-zoom">
+          <button className="graph-zoom-btn" title="확대" aria-label="확대" disabled={!ontology} onClick={() => handleZoom(1.3)}>
+            <Icon name="plus" size={15} />
+          </button>
+          <button className="graph-zoom-btn" title="축소" aria-label="축소" disabled={!ontology} onClick={() => handleZoom(1 / 1.3)}>
+            <Icon name="minus" size={15} />
+          </button>
+          <button className="graph-zoom-btn" onClick={onToggleFullscreen}
+                  title={fullscreen ? '전체화면 나가기 (Esc)' : '전체화면'} aria-label={fullscreen ? '전체화면 나가기' : '전체화면'}>
+            <Icon name={fullscreen ? 'shrink' : 'expand'} size={15} />
+          </button>
+        </div>
+
         <div className="graph-info" ref={legendRef}>
           {infoOpen && (
             <div className="legend-info-pop" role="dialog" aria-label="도움말">
@@ -1950,8 +2141,8 @@ export default function GraphView({ ontology, selectedItem, onSelectClass, onSel
               </div>
               <div className="legend-pop-section">
                 <div className="legend-section-title">사용 방법</div>
-                <div className="legend-tip"><b>클릭</b>선택하고 펼치기</div>
-                <div className="legend-tip"><b>다시 클릭</b>접기</div>
+                <div className="legend-tip"><b>클릭</b>선택하고 상세 보기</div>
+                <div className="legend-tip"><b>더블클릭</b>펼치기 / 접기</div>
                 <div className="legend-tip"><b>우클릭</b>펼칠 범위 고르기</div>
                 <div className="legend-tip"><b>빈 곳 클릭</b>선택 해제</div>
               </div>

@@ -31,6 +31,7 @@ export default function App() {
   const [sidebarOpen, setSidebarOpen]   = useState(true)
   const [detailOpen, setDetailOpen]     = useState(true)
   const [isDragging, setIsDragging]     = useState(false)
+  const [fullscreen, setFullscreen]     = useState(false)
   const [editModal, setEditModal]       = useState(null) // { mode: 'add'|'edit', type, uri? } | null
   const [sidebarWidth, setSidebarWidth] = useState(260)
   const [detailWidth, setDetailWidth]   = useState(340)
@@ -144,16 +145,17 @@ export default function App() {
     document.addEventListener('mouseup', onUp)
   }, [])
 
-  // Esc: 상세 패널 닫기
+  // Esc: 전체화면이면 먼저 빠져나오고, 아니면 상세 패널 닫기
   useEffect(() => {
     const onEsc = e => {
       if (e.key !== 'Escape' || editModal) return
       if (e.target.tagName === 'INPUT' || e.target.tagName === 'TEXTAREA') return
-      setDetailOpen(false)
+      if (fullscreen) setFullscreen(false)
+      else setDetailOpen(false)
     }
     window.addEventListener('keydown', onEsc)
     return () => window.removeEventListener('keydown', onEsc)
-  }, [editModal])
+  }, [editModal, fullscreen])
 
   const handleFileLoad = useCallback((name, text) => {
     try {
@@ -442,6 +444,9 @@ export default function App() {
 
   const detailVisible = detailOpen && !!ontology && !!selectedItem
 
+  // 전체화면: 브라우저 창 안에서 상단바와 목록을 숨기고 그래프와 상세만 남긴다.
+  const toggleFullscreen = useCallback(() => setFullscreen(v => !v), [])
+
   const layoutClassName = [
     'layout',
     !sidebarOpen && 'sidebar-collapsed',
@@ -458,7 +463,7 @@ export default function App() {
 
   return (
     <div
-      className="app-root"
+      className={fullscreen ? 'app-root app-root--full' : 'app-root'}
       onDragEnter={handleDragEnter}
       onDragLeave={handleDragLeave}
       onDragOver={handleDragOver}
@@ -504,6 +509,8 @@ export default function App() {
             lang={lang}
             onLangChange={setLang}
             availableLangs={availableLangs}
+            fullscreen={fullscreen}
+            onToggleFullscreen={toggleFullscreen}
           />
 
           {detailVisible && (
