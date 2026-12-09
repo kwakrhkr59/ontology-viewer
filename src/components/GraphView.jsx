@@ -313,6 +313,83 @@ function buildColorMap(ont, mode) {
   return { map, roots }
 }
 
+// 계층형 정렬: 상하위(subClassOf, 인스턴스의 type) 간선만 따라 루트를 맨 위에 두고 아래로 쌓는다.
+// 상위가 없는 노드가 루트이고, 상위가 여럿이면 가장 깊은 상위 아래에 놓는다. 부모는 자식들의 가운데에 선다.
+// (cytoscape 의 breadthfirst 는 간선 방향이 하위→상위라 루트를 거꾸로 잡고, 속성 간선도 깊이에 섞여 쓰지 않는다.)
+const TREE_GAP_X = 130
+const TREE_GAP_Y = 140
+
+function hierarchyPositions(nodes) {
+  const parentsOf = new Map()
+  nodes.forEach(n => {
+    parentsOf.set(n.id(), n.outgoers('edge.subclass, edge.type').targets().intersection(nodes).map(p => p.id()).filter(id => id !== n.id()))
+  })
+
+  // 깊이: 가장 깊은 상위보다 한 칸 아래. 순환이 있어도 멈추도록 방문 중인 노드는 건너뛴다.
+  const depth = new Map(), busy = new Set()
+  const depthOf = id => {
+    if (depth.has(id)) return depth.get(id)
+    if (busy.has(id)) return 0
+    busy.add(id)
+    const d = parentsOf.get(id).reduce((m, p) => Math.max(m, depthOf(p) + 1), 0)
+    busy.delete(id)
+    depth.set(id, d)
+    return d
+  }
+  nodes.forEach(n => depthOf(n.id()))
+
+  // 대표 부모(가장 깊은 상위) 아래로 트리를 만든다.
+  const kids = new Map(), roots = []
+  const order = nodes.map(n => n.id()).sort((a, b) => a.localeCompare(b))
+  order.forEach(id => {
+    const ps = parentsOf.get(id)
+    if (!ps.length) { roots.push(id); return }
+    const main = ps.reduce((best, p) => (depth.get(p) > depth.get(best) ? p : best), ps[0])
+    if (!kids.has(main)) kids.set(main, [])
+    kids.get(main).push(id)
+  })
+
+  const pos = new Map(), placed = new Set()
+  let slot = 0
+  const place = id => {
+    if (placed.has(id)) return pos.get(id).x
+    placed.add(id)
+    const cs = (kids.get(id) ?? []).filter(c => !placed.has(c))
+    let x
+    if (!cs.length) x = slot++ * TREE_GAP_X
+    else { const xs = cs.map(place); x = (xs[0] + xs[xs.length - 1]) / 2 }
+    pos.set(id, { x, y: depth.get(id) * TREE_GAP_Y })
+    return x
+  }
+  roots.forEach(place)
+  order.forEach(id => { if (!placed.has(id)) place(id) })  // 순환에 갇힌 노드
+  return pos
+}
+
+// 계층형에서 같은 줄(깊이)의 두 노드를 잇는 관계선은 직선이면 사이 노드를 가로지르거나 노드에 붙어 보이지 않는다.
+// 이런 선만 위로 휘어 올려 노드 위를 지나게 하고, 그 밖의 선은 기본 모양으로 되돌린다. tree 가 없으면 모두 되돌린다.
+function arcSameRowEdges(cy, tree) {
+  const CURVE = 'curve-style control-point-distances control-point-weights'
+  cy.batch(() => {
+    const auto = cy.edges().filter(e => !e.scratch('bent'))   // 사용자가 직접 휜 선은 건드리지 않는다
+    auto.removeStyle(CURVE)
+    if (!tree) return
+    auto.not('.subclass, .type').forEach(e => {
+      const a = tree.get(e.source().id()) ?? e.source().position()
+      const b = tree.get(e.target().id()) ?? e.target().position()
+      if (Math.abs(a.y - b.y) > 1 || a.x === b.x) return
+      const span = Math.abs(a.x - b.x)
+      const lift = Math.min(Math.max(span * 0.35, 50), 240)
+      // 왼쪽→오른쪽 선은 음수가 위쪽이다. 반대 방향이면 부호를 뒤집어 항상 위로 휘게 한다.
+      e.style({
+        'curve-style': 'unbundled-bezier',
+        'control-point-distances': [a.x < b.x ? -lift : lift],
+        'control-point-weights': [0.5],
+      })
+    })
+  })
+}
+
 export default function GraphView({ ontology, selectedItem, onSelectClass, onSelectProperty, onSelectInstance, onClearSelection, onReset, detailVisible, showToast, lang, onLangChange, availableLangs, fullscreen, onToggleFullscreen }) {
   const containerRef        = useRef(null)
   const containerSizeRef    = useRef(null)
@@ -320,6 +397,7 @@ export default function GraphView({ ontology, selectedItem, onSelectClass, onSel
   const containerLeftRef    = useRef(null)
   const cyRef               = useRef(null)
   const layoutIdx           = useRef(0)
+  const bendMovedRef        = useRef(false)
   const ontologyRef         = useRef(ontology)
   const langRef             = useRef(lang)
   const onSelectPropertyRef = useRef(onSelectProperty)
@@ -411,6 +489,7 @@ export default function GraphView({ ontology, selectedItem, onSelectClass, onSel
       container: containerRef.current,
       style: CY_STYLE,
       layout: { name: 'preset' },
+      boxSelectionEnabled: false, // 선을 끌 때 드래그 영역 상자가 생기지 않게 (선택은 클릭으로만 한다)
       userZoomingEnabled: false, // 휠/트랙패드 줌은 아래 커스텀 핸들러가 담당
       minZoom: 0.05,
       maxZoom: 5,
@@ -554,7 +633,52 @@ export default function GraphView({ ontology, selectedItem, onSelectClass, onSel
     // 선택 노드 옆의 확장/접기 버튼이 팬·줌·배치 변화를 따라가도록 위치 갱신
     cy.on('render', updateActionNode)
 
+    // 관계선을 끌어 곡률을 직접 고친다. 끌어서 지나간 자리를 곡선이 지나가고, 더블클릭하면 원래 모양으로 돌아간다.
+    const isRelation = ed => !ed.hasClass('subclass') && !ed.hasClass('type') && !ed.hasClass('more-edge')
+    let bend = null
+    cy.on('tapstart', 'edge', e => {
+      if (!isRelation(e.target)) return
+      bend = { edge: e.target, x: e.renderedPosition.x, y: e.renderedPosition.y, moved: false }
+      cy.userPanningEnabled(false)  // 선을 끄는 동안 화면이 같이 움직이지 않게
+    })
+    cy.on('tapdrag', e => {
+      if (!bend) return
+      if (!bend.moved) {
+        if (Math.hypot(e.renderedPosition.x - bend.x, e.renderedPosition.y - bend.y) < 4) return
+        bend.moved = true
+        container.style.cursor = 'grabbing'
+      }
+      const a = bend.edge.source().position(), b = bend.edge.target().position(), p = e.position
+      const dx = b.x - a.x, dy = b.y - a.y, len = Math.hypot(dx, dy)
+      if (len < 1) return
+      // 곡선이 포인터를 지나가도록 제어점을 잡는다. (2차 곡선의 꼭짓점은 제어점 거리의 절반)
+      const dist = (dx * (p.y - a.y) - dy * (p.x - a.x)) / len
+      const along = ((p.x - a.x) * dx + (p.y - a.y) * dy) / (len * len)
+      bend.edge.scratch('bent', true)
+      bend.edge.style({
+        'curve-style': 'unbundled-bezier',
+        'control-point-distances': [dist * 2],
+        'control-point-weights': [Math.min(0.9, Math.max(0.1, along))],
+      })
+    })
+    cy.on('tapend', () => {
+      if (!bend) return
+      cy.userPanningEnabled(true)
+      container.style.cursor = ''
+      bendMovedRef.current = bend.moved
+      bend = null
+      setTimeout(() => { bendMovedRef.current = false }, 0)
+    })
+    cy.on('dbltap', 'edge', e => {
+      if (!isRelation(e.target)) return
+      e.target.scratch('bent', false)
+      arcSameRowEdges(cy, LAYOUTS[layoutIdx.current] === 'breadthfirst' ? new Map() : null)
+    })
+    cy.on('mouseover', 'edge', e => { if (isRelation(e.target) && !bend) container.style.cursor = 'grab' })
+    cy.on('mouseout', 'edge', () => { if (!bend) container.style.cursor = '' })
+
     cy.on('tap', 'edge', e => {
+      if (bendMovedRef.current) return // 선을 끈 뒤에는 선택하지 않는다
       if (e.target.hasClass('subclass') || e.target.hasClass('type')) return
       const propUri = e.target.data('propUri')
       const ont = ontologyRef.current
@@ -1927,8 +2051,11 @@ export default function GraphView({ ontology, selectedItem, onSelectClass, onSel
   function runLayoutSync(cy, startPos, eles = cy.elements()) {
     const name = LAYOUTS[layoutIdx.current]
     const viewport = { zoom: cy.zoom(), pan: { ...cy.pan() } }
+    const tree = name === 'breadthfirst' ? hierarchyPositions(eles.nodes()) : null
+    arcSameRowEdges(cy, tree)
     eles.layout({
-      name,
+      name: tree ? 'preset' : name,
+      ...(tree ? { positions: n => tree.get(n.id()), fit: false } : {}),
       animate: false,
       padding: 50,
       nodeDimensionsIncludeLabels: true,
@@ -2025,8 +2152,12 @@ export default function GraphView({ ontology, selectedItem, onSelectClass, onSel
 
   function runLayout(cy, name) {
     const layoutName = name || LAYOUTS[layoutIdx.current]
+    cy.edges().forEach(e => e.scratch('bent', false))  // 다시 정렬하면 손으로 고친 곡선도 처음으로
+    const tree = layoutName === 'breadthfirst' ? hierarchyPositions(cy.nodes()) : null
+    arcSameRowEdges(cy, tree)
     cy.layout({
-      name: layoutName,
+      name: tree ? 'preset' : layoutName,
+      ...(tree ? { positions: n => tree.get(n.id()) } : {}),
       animate: true,
       animationDuration: 450 * MOTION,
       animationEasing: 'ease-out-cubic',
