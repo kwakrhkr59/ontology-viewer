@@ -29,6 +29,17 @@ const SIDEBAR_MIN = 220
 const DETAIL_MIN  = 280
 
 // 편집은 스키마만 바꾼다. 인스턴스와 보존 트리플은 크고 바뀌지 않으므로 함께 쓴다.
+// 파일에서 owl:unionOf 로 묶여 있던 Domain/Range 에 새로 더한 값은 같은 union 에 넣는다.
+// (따로 쓰면 rdfs:domain 이 여러 개가 되어 '모두에 속함'이라는 뜻으로 바뀐다)
+function growUnions(unions, before, after) {
+  if (!unions?.length) return unions ?? []
+  const added = after.filter(u => !before.includes(u))
+  return unions.map((g, i) => {
+    const kept = g.filter(u => after.includes(u))
+    return i === 0 ? [...kept, ...added.filter(a => !kept.includes(a))] : kept
+  })
+}
+
 function cloneOntology(ont) {
   const { instances, instancesOf, extra, origin, ...schema } = ont
   return { ...JSON.parse(JSON.stringify(schema)), instances, instancesOf, extra, origin }
@@ -370,7 +381,9 @@ export default function App() {
     showToast('Data Property를 추가했습니다')
   }, [showToast])
 
-  const deleteItem = useCallback((uri, type) => {
+  // Class 를 지울 때 instances: 'lift' 면 소속 인스턴스를 상위 Class 로 옮기고, 'remove' 면 다른 Class 가 없는 인스턴스를 지운다.
+  // 다른 Class 에도 속한 인스턴스는 이 Class 만 뺀다. 하위 Class 는 지운 Class 의 상위 Class 밑으로 올린다.
+  const deleteItem = useCallback((uri, type, opts = {}) => {
     if (type === 'instance') {
       setOntology(prev => ({ ...prev, ...removeInstance(prev, uri) }))
       setSelectedItem(null)
@@ -378,13 +391,38 @@ export default function App() {
       return
     }
     setOntology(prev => {
-      const next = cloneOntology(prev)
+      let base = prev
+      if (type === 'class') {
+        const supers = prev.classes[uri]?.superClasses ?? []
+        ;(prev.instancesOf[uri] ?? []).forEach(m => {
+          const inst = base.instances[m]
+          if (!inst) return
+          const others = inst.types.filter(t => t !== uri)
+          const keep = others.some(t => prev.classes[t])
+          if (opts.instances === 'lift') base = { ...base, ...setInstanceTypes(base, m, [...new Set([...others, ...supers])]) }
+          else if (opts.instances === 'remove' && !keep) base = { ...base, ...removeInstance(base, m) }
+          else base = { ...base, ...setInstanceTypes(base, m, others) }
+        })
+      }
+      const next = cloneOntology(base)
 
       if (type === 'class') {
-        // Clean up class hierarchy
-        Object.values(next.classes).forEach(cls => {
-          cls.superClasses = cls.superClasses.filter(u => u !== uri)
-          cls.subClasses   = cls.subClasses.filter(u => u !== uri)
+        const cls = next.classes[uri]
+        const supers = cls?.superClasses ?? []
+        const subs = cls?.subClasses ?? []
+        Object.values(next.classes).forEach(c => {
+          c.superClasses = c.superClasses.filter(u => u !== uri)
+          c.subClasses   = c.subClasses.filter(u => u !== uri)
+        })
+        // 하위 Class 를 한 단계 위로
+        subs.forEach(sub => {
+          const child = next.classes[sub]
+          if (!child) return
+          supers.forEach(sup => {
+            if (!next.classes[sup] || child.superClasses.includes(sup)) return
+            child.superClasses.push(sup)
+            next.classes[sup].subClasses.push(sub)
+          })
         })
         // Clean up property domains/ranges
         Object.values(next.objectProperties).forEach(p => {
@@ -423,7 +461,8 @@ export default function App() {
       return next
     })
     setSelectedItem(null)
-    showToast('삭제했습니다')
+    showToast(opts.instances === 'lift' ? '삭제하고 인스턴스를 상위 Class로 옮겼습니다'
+      : opts.instances === 'remove' ? '인스턴스와 함께 삭제했습니다' : '삭제했습니다')
   }, [showToast])
 
   // 인스턴스의 이름·설명·값·관계를 고친다. 스키마는 그대로 두므로 그래프는 다시 그려지지 않는다.
@@ -476,6 +515,7 @@ export default function App() {
       data.domains.forEach(d => {
         if (next.classes[d] && !next.classes[d].outObjProps.includes(uri)) next.classes[d].outObjProps.push(uri)
       })
+      prop.domainUnions = growUnions(prop.domainUnions, prop.domains, data.domains)
       prop.domains = data.domains
       prop.ranges.forEach(r => {
         if (next.classes[r]) next.classes[r].inObjProps = next.classes[r].inObjProps.filter(u => u !== uri)
@@ -483,6 +523,7 @@ export default function App() {
       data.ranges.forEach(r => {
         if (next.classes[r] && !next.classes[r].inObjProps.includes(uri)) next.classes[r].inObjProps.push(uri)
       })
+      prop.rangeUnions = growUnions(prop.rangeUnions, prop.ranges, data.ranges)
       prop.ranges = data.ranges
       return next
     })
@@ -501,6 +542,8 @@ export default function App() {
       data.domains.forEach(d => {
         if (next.classes[d] && !next.classes[d].dataProps.includes(uri)) next.classes[d].dataProps.push(uri)
       })
+      prop.domainUnions = growUnions(prop.domainUnions, prop.domains, data.domains)
+      prop.rangeUnions  = growUnions(prop.rangeUnions, prop.ranges, data.ranges)
       prop.domains = data.domains
       prop.ranges  = data.ranges
       prop.superProps = data.superProps ?? prop.superProps ?? []
