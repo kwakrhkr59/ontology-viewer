@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { getDisplayName } from '../utils/ttlParser'
-import { RenameInput, RowActions, ConfirmRow, useRowEdit } from './RowEdit'
+import { RenameInput, RowActions, ConfirmPop, useRowEdit } from './RowEdit'
 
 const PAGE = 100          // 한 묶음에서 한 번에 보여주는 수
 const SEARCH_LIMIT = 200  // 검색 결과 한도
@@ -30,8 +30,7 @@ function InstanceRow({ inst, lang, selected, onSelect, indent, sub, edit }) {
       {edit && !row.renaming && <RowActions onRename={row.startRename} onDelete={row.askDelete} />}
     </div>
     {row.confirming && (
-      <ConfirmRow name={name} indent={indent}
-                  onConfirm={() => { row.cancelDelete(); edit.onDelete(inst.uri, 'instance') }} onCancel={row.cancelDelete} />
+      <ConfirmPop name={name} onConfirm={() => { row.cancelDelete(); edit.onDelete(inst.uri, 'instance') }} onCancel={row.cancelDelete} />
     )}
     </div>
   )

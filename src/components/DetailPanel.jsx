@@ -2,6 +2,7 @@ import { useState } from 'react'
 import { getDisplayName, getComments, shorten, localName } from '../utils/ttlParser'
 import { InstanceTextEditor, InstanceDataEditor, InstanceClassEditor } from './InstanceEditor'
 import { ClassEditor, PropertyEditor } from './SchemaEditor'
+import { classDeleteChoices } from './RowEdit'
 
 function copyToClipboard(text, showToast) {
   navigator.clipboard.writeText(text).then(() => showToast('URI를 복사했습니다'))
@@ -139,31 +140,42 @@ function PropTable({ uris, map, type, direction, ontology, onSelectProperty, onS
   )
 }
 
-function DeleteButton({ onDelete, warning }) {
-  const [confirm, setConfirm] = useState(false)
-
-  if (confirm) {
-    return (
-      <div className="delete-confirm">
-        {warning && <span className="delete-confirm-warn">{warning}</span>}
-        <span className="delete-confirm-msg">삭제할까요?</span>
-        <button className="text-btn" onClick={() => setConfirm(false)}>취소</button>
-        <button className="text-btn text-btn--danger" onClick={onDelete}>삭제</button>
+// 삭제 확인. 헤더 아래에 한 줄 전체를 쓰는 상자로 띄운다.
+// choices 가 있으면(Class) 삭제 방법을 고르게 한다: [{ label, opts }]
+function DeleteConfirm({ label, warning, choices, onDelete, onCancel }) {
+  const list = choices ?? [{ label: '삭제', opts: undefined }]
+  return (
+    <div className="delete-box" role="alertdialog" aria-label="삭제 확인">
+      <p className="delete-box-msg">
+        “{label}” 삭제할까요?
+        {warning && <span className="delete-box-warn">{warning}</span>}
+      </p>
+      <div className="delete-box-btns">
+        {list.map((c, i) => (
+          <button key={c.label} type="button"
+                  className={`tree-confirm-btn ${i === 0 ? 'tree-confirm-btn--danger' : 'tree-confirm-btn--warn'}`}
+                  onClick={() => onDelete(c.opts)}>{c.label}</button>
+        ))}
+        <button type="button" className="tree-confirm-btn" onClick={onCancel}>취소</button>
       </div>
-    )
-  }
-
-  return <button className="text-btn text-btn--danger" onClick={() => setConfirm(true)}>삭제</button>
+    </div>
+  )
 }
 
-function Header({ type, kind, label, uri, showToast, onEdit, onDelete, deleteWarning, onClose }) {
+function Header({ type, kind, label, uri, showToast, onEdit, onDelete, deleteWarning, deleteChoices, onClose }) {
+  // 다른 항목으로 바뀌면 확인 상자는 닫힌다
+  const [confirmFor, setConfirmFor] = useState(null)
+  const confirming = !!onDelete && confirmFor === uri
   return (
     <header className="detail-header">
       <div className="detail-topline">
         <span className={`detail-kind detail-kind--${type}`}>{kind}</span>
         <div className="detail-actions">
           {onEdit && <button className="text-btn text-btn--edit" onClick={onEdit}>편집</button>}
-          {onDelete && <DeleteButton key={uri} onDelete={onDelete} warning={deleteWarning} />}
+          {onDelete && (
+            <button className={`text-btn text-btn--danger${confirming ? ' is-active' : ''}`}
+                    onClick={() => setConfirmFor(confirming ? null : uri)}>삭제</button>
+          )}
           <button className="icon-btn" onClick={onClose} title="닫기" aria-label="닫기">✕</button>
         </div>
       </div>
@@ -172,6 +184,10 @@ function Header({ type, kind, label, uri, showToast, onEdit, onDelete, deleteWar
         <span className="detail-uri-text">{uri}</span>
         <button className="copy-btn" onClick={() => copyToClipboard(uri, showToast)} title="URI 복사">⧉</button>
       </div>
+      {confirming && (
+        <DeleteConfirm label={label} warning={deleteWarning} choices={deleteChoices}
+                       onDelete={onDelete} onCancel={() => setConfirmFor(null)} />
+      )}
     </header>
   )
 }
@@ -262,8 +278,7 @@ export default function DetailPanel({ ontology, selectedItem, onSelectClass, onS
     if (!cls) return null
     const comments = getComments(cls, lang)
     const members = ontology.instancesOf[uri] ?? []
-    // 이 Class 를 지우면 다른 Class 가 없는 인스턴스는 파일을 다시 열 때 인스턴스로 읽히지 않는다.
-    const orphaned = members.filter(u => ontology.instances[u].types.every(t => t === uri || !ontology.classes[t])).length
+    const deleteInfo = classDeleteChoices(ontology, uri)
     const table = (uris, map, propType, direction) => (
       <PropTable uris={uris} map={map} type={propType} direction={direction}
                  onSelectProperty={onSelectProperty} {...links} />
@@ -273,8 +288,8 @@ export default function DetailPanel({ ontology, selectedItem, onSelectClass, onS
       <div className="detail-panel">
         <div className="detail-content">
           <Header type="class" kind="Class" label={getDisplayName(cls, lang)} uri={uri} showToast={showToast}
-                  onEdit={onEdit && (() => onEdit('class', uri))} onDelete={onDelete && (() => onDelete(uri, 'class'))}
-                  deleteWarning={orphaned > 0 ? `인스턴스 ${orphaned.toLocaleString()}개가 Class를 잃습니다.` : undefined} onClose={onClose} />
+                  onEdit={onEdit && (() => onEdit('class', uri))} onDelete={onDelete && (opts => onDelete(uri, 'class', opts))}
+                  deleteWarning={deleteInfo.note || undefined} deleteChoices={deleteInfo.choices} onClose={onClose} />
 
           {onUpdateSchema ? (
             <ClassEditor ontology={ontology} uri={uri} lang={lang} onChange={onUpdateSchema} />

@@ -1,6 +1,6 @@
-import { useState, useMemo, useRef, useEffect } from 'react'
+import { useState, useMemo, useRef, useEffect, useCallback } from 'react'
 import InstanceList from './InstanceList'
-import { RenameInput, RowActions, ConfirmRow, useRowEdit } from './RowEdit'
+import { RenameInput, RowActions, ConfirmPop, useRowEdit, classDeleteChoices } from './RowEdit'
 import { getDisplayName } from '../utils/ttlParser'
 
 const TABS = [
@@ -114,14 +114,8 @@ function ClassTreeNode({ cls, classes, depth, selectedUri, onSelect, expanded, o
       </div>
 
       {confirming && (
-        <div className="tree-confirm" style={{ paddingLeft: 8 + depth * INDENT }}>
-          <span className="tree-confirm-msg">
-            “{getDisplayName(cls, lang)}” 삭제?
-            {edit.orphaned > 0 && <> 인스턴스 {edit.orphaned.toLocaleString()}개가 Class를 잃습니다.</>}
-          </span>
-          <button type="button" className="tree-confirm-btn tree-confirm-btn--danger" onClick={() => edit.onConfirmDelete(cls.uri)}>삭제</button>
-          <button type="button" className="tree-confirm-btn" onClick={() => edit.onAskDelete(null)}>취소</button>
-        </div>
+        <ConfirmPop name={getDisplayName(cls, lang)} note={edit.deleteInfo.note} choices={edit.deleteInfo.choices}
+                    onConfirm={opts => edit.onConfirmDelete(cls.uri, opts)} onCancel={edit.onCancelDelete} />
       )}
 
       {isExpanded && hasChildren && (
@@ -172,8 +166,7 @@ function PropRow({ prop, type, selected, lang, onSelect, icon, color, edit }) {
         {edit && !row.renaming && <RowActions onRename={row.startRename} onDelete={row.askDelete} />}
       </div>
       {row.confirming && (
-        <ConfirmRow name={name} indent={8}
-                    onConfirm={() => { row.cancelDelete(); edit.onDelete(prop.uri, type) }} onCancel={row.cancelDelete} />
+        <ConfirmPop name={name} onConfirm={() => { row.cancelDelete(); edit.onDelete(prop.uri, type) }} onCancel={row.cancelDelete} />
       )}
     </div>
   )
@@ -192,6 +185,7 @@ export default function Sidebar({ ontology, selectedItem, onSelectClass, onSelec
   const [drag, setDrag]           = useState(null)   // { uri, from, blocked:Set }
   const [rootOver, setRootOver]   = useState(false)
   const [confirmUri, setConfirmUri] = useState(null)
+  const cancelDelete = useCallback(() => setConfirmUri(null), [])
   const [activeTab, setActiveTab]     = useState('classes')
   const [query, setQuery]             = useState('')
   const [expanded, setExpanded]       = useState(new Set())
@@ -256,15 +250,16 @@ export default function Sidebar({ ontology, selectedItem, onSelectClass, onSelec
       return seen
     }
     const classes = ontology.classes
-    const orphaned = kind === 'class' && confirmUri && classes[confirmUri]
-      ? (ontology.instancesOf[confirmUri] ?? []).filter(u => ontology.instances[u].types.every(t => t === confirmUri || !classes[t])).length
-      : 0
+    const deleteInfo = kind === 'class' && confirmUri && classes[confirmUri]
+      ? classDeleteChoices(ontology, confirmUri)
+      : { note: '', choices: [{ label: '삭제', opts: {} }] }
     return {
-      drag, confirmUri, orphaned, renameBlocked: lang === 'en', onRenameBlocked,
+      drag, confirmUri, deleteInfo, renameBlocked: lang === 'en', onRenameBlocked,
       onAddSub: uri => onAddSub(uri, kind),
       onRename: kind === 'class' ? onRenameClass : (uri, v) => onRenameProperty(uri, kind, v),
       onAskDelete: setConfirmUri,
-      onConfirmDelete: uri => { setConfirmUri(null); onDeleteItem(uri, kind) },
+      onCancelDelete: cancelDelete,
+      onConfirmDelete: (uri, opts) => { setConfirmUri(null); onDeleteItem(uri, kind, opts) },
       onDragStart: (uri, from) => {
         const blocked = descendants(uri)          // 자기 자신과 모든 하위 항목: 순환 방지
         setConfirmUri(null)

@@ -1,4 +1,5 @@
-import { useState } from 'react'
+import { useState, useRef, useLayoutEffect, useEffect } from 'react'
+import { createPortal } from 'react-dom'
 
 // 지금 보는 언어의 이름을 value로 바꾼 labels 를 만든다. (en 표시는 URI 이름이라 무언어 라벨을 쓴다)
 export function relabel(labels, lang, value) {
@@ -51,13 +52,67 @@ export function RowActions({ onRename, onDelete }) {
   )
 }
 
-export function ConfirmRow({ name, indent, onConfirm, onCancel }) {
+// 삭제 확인. 목록을 밀어내지 않도록 행 바로 아래에 떠 있는 작은 창으로 띄운다.
+// 행 다음 자리에 높이 0 표시를 두고 그 위치를 기준으로 잡는다. 바깥을 누르거나 Esc, 스크롤하면 닫힌다.
+//   choices: [{ label, opts }] — 없으면 '삭제' 하나. onConfirm(opts)
+export function ConfirmPop({ name, note, choices, onConfirm, onCancel }) {
+  const markRef = useRef(null)
+  const popRef  = useRef(null)
+  const [pos, setPos] = useState(null)
+  const list = choices ?? [{ label: '삭제', opts: undefined }]
+
+  useLayoutEffect(() => {
+    const mark = markRef.current, pop = popRef.current
+    if (!mark || !pop) return
+    const row  = mark.parentElement.getBoundingClientRect()
+    const top  = mark.getBoundingClientRect().top
+    const h    = pop.offsetHeight
+    const w    = Math.min(300, row.width - 16)
+    const left = Math.max(8, row.right - w - 8)
+    // 아래 공간이 모자라면 행 위로 띄운다
+    const rowTop = mark.previousElementSibling?.getBoundingClientRect().top ?? top
+    setPos(top + 4 + h > window.innerHeight - 8 ? { top: rowTop - h - 4, left, width: w } : { top: top + 4, left, width: w })
+  }, [])
+
+  useEffect(() => {
+    const down = e => { if (!popRef.current?.contains(e.target)) onCancel() }
+    const key  = e => { if (e.key === 'Escape') onCancel() }
+    const scroll = e => { if (!popRef.current?.contains(e.target)) onCancel() }
+    document.addEventListener('mousedown', down)
+    document.addEventListener('keydown', key)
+    window.addEventListener('scroll', scroll, true)
+    window.addEventListener('resize', onCancel)
+    return () => {
+      document.removeEventListener('mousedown', down)
+      document.removeEventListener('keydown', key)
+      window.removeEventListener('scroll', scroll, true)
+      window.removeEventListener('resize', onCancel)
+    }
+  }, [onCancel])
+
   return (
-    <div className="tree-confirm" style={{ paddingLeft: indent }}>
-      <span className="tree-confirm-msg">“{name}” 삭제?</span>
-      <button type="button" className="tree-confirm-btn tree-confirm-btn--danger" onClick={onConfirm}>삭제</button>
-      <button type="button" className="tree-confirm-btn" onClick={onCancel}>취소</button>
-    </div>
+    <>
+      <span ref={markRef} className="pop-mark" aria-hidden="true" />
+      {createPortal(
+        <div ref={popRef} className="row-pop" role="alertdialog" aria-label="삭제 확인"
+             style={pos ? pos : { visibility: 'hidden', top: 0, left: 0 }}
+             onClick={e => e.stopPropagation()}>
+          <p className="row-pop-msg">
+            “{name}” 삭제할까요?
+            {note && <span className="row-pop-note">{note}</span>}
+          </p>
+          <div className="row-pop-btns">
+            {list.map((c, i) => (
+              <button key={c.label} type="button" autoFocus={i === 0}
+                      className={`tree-confirm-btn ${i === 0 ? 'tree-confirm-btn--danger' : 'tree-confirm-btn--warn'}`}
+                      onClick={() => onConfirm(c.opts)}>{c.label}</button>
+            ))}
+            <button type="button" className="tree-confirm-btn" onClick={onCancel}>취소</button>
+          </div>
+        </div>,
+        document.body,
+      )}
+    </>
   )
 }
 
@@ -72,4 +127,23 @@ export function useRowEdit({ blocked, onBlocked }) {
     askDelete: () => setConfirming(true),
     cancelDelete: () => setConfirming(false),
   }
+}
+
+// Class 를 지울 때 고를 수 있는 방법. 소속 인스턴스가 있으면 상위 Class 로 옮기거나 함께 지운다.
+//   note: 확인 문구에 덧붙일 설명, choices: [{ label, opts }] (opts 는 deleteItem 의 세 번째 인자)
+export function classDeleteChoices(ontology, uri) {
+  const cls = ontology.classes[uri]
+  const members = (ontology.instancesOf[uri] ?? []).filter(u => ontology.instances[u])
+  if (!cls || members.length === 0) return { note: '', choices: [{ label: '삭제', opts: {} }] }
+  const orphaned = members.filter(u => ontology.instances[u].types.every(t => t === uri || !ontology.classes[t])).length
+  const hasSuper = cls.superClasses.some(s => ontology.classes[s])
+  const choices = []
+  if (hasSuper) choices.push({ label: '상위 Class로 옮기고 삭제', opts: { instances: 'lift' } })
+  if (orphaned > 0) choices.push({ label: `인스턴스 ${orphaned.toLocaleString()}개도 삭제`, opts: { instances: 'remove' } })
+  else choices.push({ label: '삭제', opts: {} })
+  const n = members.length.toLocaleString()
+  const note = orphaned > 0 && !hasSuper
+    ? `인스턴스 ${n}개가 있습니다. 다른 Class가 없는 인스턴스는 함께 지워집니다.`
+    : `인스턴스 ${n}개가 있습니다.`
+  return { note, choices }
 }
