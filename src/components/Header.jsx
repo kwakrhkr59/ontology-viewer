@@ -1,6 +1,16 @@
 import { useRef } from 'react'
 import SidebarIcon from './SidebarIcon'
 
+function InfoIcon() {
+  return (
+    <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5"
+         strokeLinecap="round" aria-hidden="true">
+      <circle cx="8" cy="8" r="6.25" />
+      <path d="M8 7.25v4 M8 4.9v.1" />
+    </svg>
+  )
+}
+
 function ArrowIcon({ flip }) {
   return (
     <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5"
@@ -11,7 +21,7 @@ function ArrowIcon({ flip }) {
   )
 }
 
-export default function Header({ ontology, fileName, onFileLoad, onExport, canUndo, canRedo, onUndo, onRedo, sidebarOpen, onToggleSidebar, canEdit, editMode, onStartEdit, onFinishEdit, onCancelEdit }) {
+export default function Header({ ontology, fileName, onOpenOverview, overviewOpen, onFileLoad, onExport, canUndo, canRedo, onUndo, onRedo, sidebarOpen, onToggleSidebar, canEdit, editMode, onStartEdit, onFinishEdit, onCancelEdit }) {
   const inputRef = useRef(null)
 
   const handleFile = (e) => {
@@ -40,6 +50,12 @@ export default function Header({ ontology, fileName, onFileLoad, onExport, canUn
         <>
           <div className="header-divider" />
           <span className="header-file" title={fileName}>{fileName}</span>
+          {ontology && (
+            <button className={`icon-btn header-info-btn${overviewOpen ? ' is-active' : ''}`} onClick={onOpenOverview}
+                    title="온톨로지 정보" aria-label="온톨로지 정보" aria-pressed={overviewOpen}>
+              <InfoIcon />
+            </button>
+          )}
         </>
       )}
 

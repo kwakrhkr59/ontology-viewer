@@ -180,10 +180,12 @@ function Header({ type, kind, label, uri, showToast, onEdit, onDelete, deleteWar
         </div>
       </div>
       <h2>{label}</h2>
-      <div className="detail-uri">
-        <span className="detail-uri-text">{uri}</span>
-        <button className="copy-btn" onClick={() => copyToClipboard(uri, showToast)} title="URI 복사">⧉</button>
-      </div>
+      {uri && (
+        <div className="detail-uri">
+          <span className="detail-uri-text">{uri}</span>
+          <button className="copy-btn" onClick={() => copyToClipboard(uri, showToast)} title="URI 복사">⧉</button>
+        </div>
+      )}
       {confirming && (
         <DeleteConfirm label={label} warning={deleteWarning} choices={deleteChoices}
                        onDelete={onDelete} onCancel={() => setConfirmFor(null)} />
@@ -192,10 +194,106 @@ function Header({ type, kind, label, uri, showToast, onEdit, onDelete, deleteWar
   )
 }
 
-export default function DetailPanel({ ontology, selectedItem, onSelectClass, onSelectProperty, onSelectInstance, showToast, lang, onDelete, onEdit, onClose, onUpdateInstance, onUpdateTypes, onUpdateSchema }) {
+// ── 온톨로지 개요: owl:Ontology 에 붙은 제목·설명·버전·imports 와 그 밖의 어노테이션, 항목 수 ──
+const NS = {
+  dc: 'http://purl.org/dc/elements/1.1/', dct: 'http://purl.org/dc/terms/',
+  rdfs: 'http://www.w3.org/2000/01/rdf-schema#', owl: 'http://www.w3.org/2002/07/owl#',
+  skos: 'http://www.w3.org/2004/02/skos/core#',
+}
+const TITLE_P = [NS.dct + 'title', NS.dc + 'title', NS.rdfs + 'label', NS.skos + 'prefLabel']
+const DESC_P  = [NS.dct + 'description', NS.dc + 'description', NS.rdfs + 'comment', NS.skos + 'definition', NS.dct + 'abstract']
+const VERSION_P = [NS.owl + 'versionInfo', NS.owl + 'versionIRI', NS.owl + 'priorVersion']
+const IMPORTS_P = NS.owl + 'imports'
+
+// 지금 언어 → 언어 없음 → 아무 언어 순으로 고른다.
+function pickLang(items, lang) {
+  if (!items.length) return []
+  for (const want of [lang, '']) {
+    const hit = items.filter(i => i.lang === want)
+    if (hit.length) return hit
+  }
+  return items.filter(i => i.lang === items[0].lang)
+}
+
+function OntologyOverview({ ontology, lang, fileName, showToast, onClose }) {
+  const info = ontology.ontologyInfo?.[0]
+  const anns = info?.annotations ?? []
+  const byP = ps => ps.flatMap(p => anns.filter(a => a.p === p))
+  const titleP = TITLE_P.find(p => anns.some(a => a.p === p))
+  const title  = titleP ? pickLang(anns.filter(a => a.p === titleP), lang)[0].value : (fileName || '온톨로지')
+  const descP  = DESC_P.find(p => anns.some(a => a.p === p))
+  const descs  = descP ? pickLang(anns.filter(a => a.p === descP), lang) : []
+  const version = byP(VERSION_P)
+  const imports = anns.filter(a => a.p === IMPORTS_P)
+  const shown = new Set([titleP, descP, ...VERSION_P, IMPORTS_P])
+  const rest = anns.filter(a => !shown.has(a.p))
+  const name = p => shorten(p, ontology.prefixes)
+  const counts = [
+    ['Classes', Object.keys(ontology.classes).length],
+    ['Object Properties', Object.keys(ontology.objectProperties).length],
+    ['Data Properties', Object.keys(ontology.dataProperties).length],
+    ['Instances', Object.keys(ontology.instances).length],
+  ]
+  const values = list => (
+    <dl className="detail-values">
+      {list.map((a, i) => (
+        <div key={i}>
+          <dt title={a.p}>{name(a.p)}</dt>
+          <dd>
+            {a.iri ? <span className="detail-datatype">{a.value}</span> : a.value}
+            {a.lang && <span className="detail-lang">{a.lang}</span>}
+          </dd>
+        </div>
+      ))}
+    </dl>
+  )
+
+  return (
+    <div className="detail-panel">
+      <div className="detail-content">
+        <Header type="ontology" kind="Ontology" label={title} uri={info?.uri || ''} showToast={showToast} onClose={onClose} />
+
+        {!info && (
+          <Section title="Overview">
+            <p className="detail-none">이 파일에는 온톨로지 정보(owl:Ontology)가 없습니다.</p>
+          </Section>
+        )}
+
+        {descs.length > 0 && (
+          <Section title="Description">
+            {descs.map((d, i) => <p key={i} className="detail-comment">{d.value}</p>)}
+          </Section>
+        )}
+
+        {version.length > 0 && <Section title="Version">{values(version)}</Section>}
+
+        {imports.length > 0 && (
+          <Section title="Imports" count={imports.length}>
+            <ul className="detail-list">
+              {imports.map(a => <li key={a.value}><span className="detail-datatype">{a.value}</span></li>)}
+            </ul>
+          </Section>
+        )}
+
+        {rest.length > 0 && <Section title="Annotations" count={rest.length}>{values(rest)}</Section>}
+
+        <Section title="Contents">
+          <dl className="overview-counts">
+            {counts.map(([k, n]) => (
+              <div key={k}><dt>{k}</dt><dd>{n.toLocaleString()}</dd></div>
+            ))}
+          </dl>
+        </Section>
+      </div>
+    </div>
+  )
+}
+
+export default function DetailPanel({ ontology, selectedItem, onSelectClass, onSelectProperty, onSelectInstance, showToast, lang, onDelete, onEdit, onClose, onUpdateInstance, onUpdateTypes, onUpdateSchema, fileName }) {
   if (!ontology || !selectedItem) return null
 
   const { type, uri } = selectedItem
+  if (type === 'ontology') return <OntologyOverview ontology={ontology} lang={lang} fileName={fileName} showToast={showToast} onClose={onClose} />
   const links = { ontology, onSelectClass, lang }
 
   if (type === 'instance') {
