@@ -719,6 +719,8 @@ export default function GraphView({ ontology, selectedItem, onSelectClass, onSel
     const cy  = cyRef.current
     const ont = ontologyRef.current
     if (!cy || !ont || !selectedItem) return
+    // 온톨로지 개요는 그래프와 관계없다. 패널이 열린 크기만 맞춘다.
+    if (selectedItem.type === 'ontology') { cy.resize(); return }
 
     highlightRef.current = null
 

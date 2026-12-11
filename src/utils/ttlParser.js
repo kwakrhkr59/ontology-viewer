@@ -27,6 +27,7 @@ const R = {
   first:       'http://www.w3.org/1999/02/22-rdf-syntax-ns#first',
   rest:        'http://www.w3.org/1999/02/22-rdf-syntax-ns#rest',
   Individual:  'http://www.w3.org/2002/07/owl#NamedIndividual',
+  Ontology:    'http://www.w3.org/2002/07/owl#Ontology',
   prefLabel:   'http://www.w3.org/2004/02/skos/core#prefLabel',
   definition:  'http://www.w3.org/2004/02/skos/core#definition',
 }
@@ -295,6 +296,20 @@ export function parseTTLText(text) {
   }
   const extra = quads.filter(q => !regenerated(q))
 
+  // ── 온톨로지 자체의 정보(owl:Ontology 에 붙은 제목·설명·버전·imports 등) ──
+  // 보여주기만 하고, 내보낼 때는 extra 에 남은 원문 그대로 쓴다.
+  const ontologyInfo = store.getQuads(null, R.type, R.Ontology, null).map(t => ({
+    uri: t.subject.termType === 'NamedNode' ? t.subject.value : '',
+    annotations: store.getQuads(t.subject, null, null, null)
+      .filter(q => !(q.predicate.value === R.type && q.object.value === R.Ontology) && q.object.termType !== 'BlankNode')
+      .map(q => ({
+        p: q.predicate.value,
+        value: q.object.value,
+        lang: q.object.language || '',
+        iri: q.object.termType === 'NamedNode',
+      })),
+  }))
+
   console.log('[OntologyViewer] parsed:', {
     prefixes: Object.keys(prefixes).length,
     classes: Object.keys(classes).length,
@@ -305,7 +320,7 @@ export function parseTTLText(text) {
 
   return {
     prefixes, classes, objectProperties, dataProperties, annotationProperties,
-    instances, instancesOf, extra, schemaUris: [...schemaUris],
+    instances, instancesOf, extra, schemaUris: [...schemaUris], ontologyInfo,
     origin: {}, // 같은 파일에서 나온 상태인지 가려내는 표식 (편집해도 그대로 이어진다)
   }
 }

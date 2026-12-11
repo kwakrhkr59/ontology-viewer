@@ -249,7 +249,9 @@ export default function App() {
       const parsed = parseTTLText(text)
       resetOntology(parsed)
       setFileName(name)
-      setSelectedItem(null)
+      // 불러오면 오른쪽 패널에 온톨로지 정보를 먼저 띄운다
+      setSelectedItem({ type: 'ontology', uri: '' })
+      setDetailOpen(true)
       setParseError(null)
       const langs = getAvailableLangs(parsed)
       setLang(langs.has('en') ? 'en' : langs.has('ko') ? 'ko' : [...langs][0] || 'en')
@@ -312,6 +314,7 @@ export default function App() {
   const handleSelectClass    = useCallback((uri) => select({ type: 'class', uri }), [select])
   const handleSelectProperty = useCallback((uri, type) => select({ type, uri }), [select])
   const handleSelectInstance = useCallback((uri) => select({ type: 'instance', uri }), [select])
+  const openOverview         = useCallback(() => select({ type: 'ontology', uri: '' }), [select])
   const closeDetail          = useCallback(() => setDetailOpen(false), [])
   const clearSelection       = useCallback(() => setSelectedItem(null), [])
   // 그래프 안에서 고른 항목: 상세 패널만 갱신하고 그래프는 다시 그리지 않는다 (확장 상태 유지)
@@ -675,6 +678,8 @@ export default function App() {
         ontology={ontology}
         fileName={fileName}
         onFileLoad={handleFileLoad}
+        onOpenOverview={openOverview}
+        overviewOpen={detailVisible && selectedItem?.type === 'ontology'}
         onExport={exportTTL}
         canUndo={canUndo}
         canRedo={canRedo}
@@ -752,6 +757,7 @@ export default function App() {
                 onUpdateTypes={editMode ? updateInstanceTypes : undefined}
                 onUpdateSchema={editMode ? updateSchema : undefined}
                 onClose={closeDetail}
+                fileName={fileName}
               />
             </aside>
           )}
