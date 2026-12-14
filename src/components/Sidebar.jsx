@@ -1,5 +1,7 @@
 import { useState, useMemo, useRef, useEffect, useCallback } from 'react'
 import InstanceList from './InstanceList'
+import { loadSortMode, saveSortMode, loadSortDir, saveSortDir, makeComparator } from '../utils/sortItems'
+import SortMenu from './SortMenu'
 import { RenameInput, RowActions, ConfirmPop, useRowEdit, classDeleteChoices } from './RowEdit'
 import { getDisplayName } from '../utils/ttlParser'
 
@@ -26,7 +28,7 @@ function getAncestorPath(cls, classes, lang) {
 
 const INDENT = 18
 
-function ClassTreeNode({ cls, classes, depth, selectedUri, onSelect, expanded, onToggle, lang, parentUri = null, edit, icon, iconColor }) {
+function ClassTreeNode({ cls, classes, depth, selectedUri, onSelect, expanded, onToggle, lang, parentUri = null, edit, icon, iconColor, cmp }) {
   const [renaming, setRenaming] = useState(false)
   if (depth > 30) return null
 
@@ -122,7 +124,7 @@ function ClassTreeNode({ cls, classes, depth, selectedUri, onSelect, expanded, o
         <div className="tree-children" style={{ '--guide-x': `${18 + depth * INDENT}px` }}>
           {childUris
             .map(uri => classes[uri])
-            .sort((a, b) => getDisplayName(a, lang).localeCompare(getDisplayName(b, lang)))
+            .sort(cmp)
             .map(child => (
               <ClassTreeNode
                 key={child.uri}
@@ -138,6 +140,7 @@ function ClassTreeNode({ cls, classes, depth, selectedUri, onSelect, expanded, o
                 edit={edit}
                 icon={icon}
                 iconColor={iconColor}
+                cmp={cmp}
               />
             ))}
         </div>
@@ -188,6 +191,15 @@ export default function Sidebar({ ontology, selectedItem, onSelectClass, onSelec
   const cancelDelete = useCallback(() => setConfirmUri(null), [])
   const [activeTab, setActiveTab]     = useState('classes')
   const [query, setQuery]             = useState('')
+  const [sortMode, setSortMode]       = useState(loadSortMode)
+  const [sortDir, setSortDir]         = useState(loadSortDir)
+  const changeSortDir = dir => { setSortDir(dir); saveSortDir(dir) }
+  // '많은 순'은 Class·인스턴스 목록에서만 고를 수 있다. 다른 목록에서는 이름순으로 보인다.
+  const countable = activeTab === 'classes' || activeTab === 'instances'
+  const sortChoice = sortMode === 'count' && !countable ? 'name' : sortMode
+  const changeSort = mode => { setSortMode(mode); saveSortMode(mode) }
+  // 목록마다 쓰는 비교 함수. '많은 순'은 Class 목록에서만 뜻이 있다.
+  const cmp = useMemo(() => makeComparator(sortMode, ontology, lang, { isClass: activeTab === 'classes', dir: sortDir }), [sortMode, sortDir, ontology, lang, activeTab])
   const [expanded, setExpanded]       = useState(new Set())
   const [tabsOverflow, setTabsOverflow] = useState(false)
   const tabListRef = useRef(null)
@@ -273,8 +285,8 @@ export default function Sidebar({ ontology, selectedItem, onSelectClass, onSelec
   const rootClasses = useMemo(() => (
     Object.values(treeMap)
       .filter(cls => cls.superClasses.every(sup => !treeMap[sup]))
-      .sort((a, b) => getDisplayName(a, lang).localeCompare(getDisplayName(b, lang)))
-  ), [treeMap, lang])
+      .sort(cmp)
+  ), [treeMap, cmp])
 
   const flatFiltered = useMemo(() => {
     if (!ontology || !q) return null
@@ -356,6 +368,7 @@ export default function Sidebar({ ontology, selectedItem, onSelectClass, onSelec
             edit={edit}
             icon={isProp ? (kind === 'objectProperty' ? '→' : '#') : undefined}
             iconColor={isProp ? (kind === 'objectProperty' ? 'var(--obj-fg)' : 'var(--data-fg)') : undefined}
+            cmp={cmp}
           />
         ))}
         {edit && drag && drag.from !== null && (
@@ -399,6 +412,7 @@ export default function Sidebar({ ontology, selectedItem, onSelectClass, onSelec
           <path d="M10.5 10.5L14 14" />
         </svg>
         <input value={query} onChange={e => setQuery(e.target.value)} placeholder="이름 또는 URI 검색" aria-label="검색" />
+        {ontology && <SortMenu value={sortChoice} onChange={changeSort} dir={sortDir} onDirChange={changeSortDir} countable={countable} />}
       </div>
 
       <div className="sidebar-list">
@@ -471,7 +485,7 @@ export default function Sidebar({ ontology, selectedItem, onSelectClass, onSelec
         )}
 
         {hasInstances && activeTab === 'instances' && (
-          <InstanceList ontology={ontology} query={q} lang={lang}
+          <InstanceList ontology={ontology} query={q} lang={lang} sortMode={sortMode} sortDir={sortDir}
                         selectedUri={selectedType === 'instance' ? selectedUri : null} onSelect={onSelectInstance}
                         edit={onRenameInstance ? { ...rowEdit, onRename: onRenameInstance } : null} />
         )}
