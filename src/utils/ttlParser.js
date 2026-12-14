@@ -296,6 +296,11 @@ export function parseTTLText(text) {
   }
   const extra = quads.filter(q => !regenerated(q))
 
+  // 파일에 처음 나온 순서(주어 기준). 목록을 '파일 순서'로 정렬할 때 쓴다.
+  const order = {}
+  let seq = 0
+  quads.forEach(q => { if (q.subject.termType === 'NamedNode' && !(q.subject.value in order)) order[q.subject.value] = seq++ })
+
   // ── 온톨로지 자체의 정보(owl:Ontology 에 붙은 제목·설명·버전·imports 등) ──
   // 보여주기만 하고, 내보낼 때는 extra 에 남은 원문 그대로 쓴다.
   const ontologyInfo = store.getQuads(null, R.type, R.Ontology, null).map(t => ({
@@ -320,7 +325,7 @@ export function parseTTLText(text) {
 
   return {
     prefixes, classes, objectProperties, dataProperties, annotationProperties,
-    instances, instancesOf, extra, schemaUris: [...schemaUris], ontologyInfo,
+    instances, instancesOf, extra, schemaUris: [...schemaUris], ontologyInfo, order,
     origin: {}, // 같은 파일에서 나온 상태인지 가려내는 표식 (편집해도 그대로 이어진다)
   }
 }

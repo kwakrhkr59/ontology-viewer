@@ -41,8 +41,8 @@ function growUnions(unions, before, after) {
 }
 
 function cloneOntology(ont) {
-  const { instances, instancesOf, extra, origin, ...schema } = ont
-  return { ...JSON.parse(JSON.stringify(schema)), instances, instancesOf, extra, origin }
+  const { instances, instancesOf, extra, origin, order, ...schema } = ont
+  return { ...JSON.parse(JSON.stringify(schema)), instances, instancesOf, extra, origin, order }
 }
 
 export default function App() {

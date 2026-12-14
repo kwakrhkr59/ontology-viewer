@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { getDisplayName } from '../utils/ttlParser'
+import { makeComparator } from '../utils/sortItems'
 import { RenameInput, RowActions, ConfirmPop, useRowEdit } from './RowEdit'
 
 const PAGE = 100          // 한 묶음에서 한 번에 보여주는 수
@@ -37,29 +38,30 @@ function InstanceRow({ inst, lang, selected, onSelect, indent, sub, edit }) {
 }
 
 // 인스턴스를 소속 Class 별로 묶어 보여준다. 수가 많아 묶음은 접어 두고 나눠서 그린다.
-export default function InstanceList({ ontology, query, lang, selectedUri, onSelect, edit }) {
+export default function InstanceList({ ontology, query, lang, selectedUri, onSelect, edit, sortMode = 'name', sortDir = 'asc' }) {
   const [open, setOpen]     = useState(() => new Set())
   const [limits, setLimits] = useState({})
   const { classes, instances, instancesOf } = ontology
 
-  const byName = (a, b) => getDisplayName(a, lang).localeCompare(getDisplayName(b, lang))
+  const byName = useMemo(() => makeComparator(sortMode, ontology, lang, { dir: sortDir }), [sortMode, sortDir, ontology, lang])
+  const byClass = useMemo(() => makeComparator(sortMode, ontology, lang, { isClass: true, dir: sortDir }), [sortMode, sortDir, ontology, lang])
 
   const groups = useMemo(() => {
     const list = Object.values(classes)
       .filter(cls => instancesOf[cls.uri])
-      .sort(byName)
+      .sort(byClass)
       .map(cls => ({ key: cls.uri, label: getDisplayName(cls, lang), uris: instancesOf[cls.uri] }))
     const untyped = Object.values(instances).filter(i => !i.types.some(t => classes[t])).map(i => i.uri)
     if (untyped.length) list.push({ key: NO_CLASS, label: 'Class 없음', uris: untyped })
     return list.map(g => ({ ...g, items: g.uris.map(u => instances[u]).sort(byName) }))
-  }, [classes, instances, instancesOf, lang]) // eslint-disable-line react-hooks/exhaustive-deps
+  }, [classes, instances, instancesOf, lang, byName, byClass]) // eslint-disable-line react-hooks/exhaustive-deps
 
   const found = useMemo(() => {
     if (!query) return null
     return Object.values(instances)
       .filter(i => getDisplayName(i, lang).toLowerCase().includes(query) || i.uri.toLowerCase().includes(query))
       .sort(byName)
-  }, [instances, query, lang]) // eslint-disable-line react-hooks/exhaustive-deps
+  }, [instances, query, lang, byName]) // eslint-disable-line react-hooks/exhaustive-deps
 
   // 다른 곳에서 인스턴스를 고르면 그 묶음을 펼쳐 보여준다.
   useEffect(() => {
