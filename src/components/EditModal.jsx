@@ -1,5 +1,6 @@
 import { useState, useMemo, useEffect, useRef, useCallback } from 'react'
 import { getDisplayName } from '../utils/ttlParser'
+import { defaultPrefixOf } from '../utils/prefixes'
 
 export const XSD_TYPES = [
   { uri: 'http://www.w3.org/2001/XMLSchema#string',   label: 'xsd:string' },
@@ -162,7 +163,7 @@ export default function EditModal({ mode = 'add', type, uri, defaultClass, defau
   const getLabel   = (l) => initialItem?.labels?.find(x => x.lang === l)?.value ?? ''
   const getComment = (l) => initialItem?.comments?.find(x => x.lang === l)?.value ?? ''
 
-  const [prefix, setPrefix]         = useState(customPrefixes[0]?.[0] ?? '')
+  const [prefix, setPrefix]         = useState(defaultPrefixOf(ontology))
   const [localName, setLocalName]   = useState('')
   const [labelEn, setLabelEn]       = useState(getLabel('en'))
   const [labelKo, setLabelKo]       = useState(getLabel('ko'))

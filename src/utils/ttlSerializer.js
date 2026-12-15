@@ -7,6 +7,8 @@ const STD = {
   xsd:  'http://www.w3.org/2001/XMLSchema#',
 }
 
+export const STD_PREFIXES = STD
+
 const CHAR_TYPES = {
   Functional:        'owl:FunctionalProperty',
   InverseFunctional: 'owl:InverseFunctionalProperty',

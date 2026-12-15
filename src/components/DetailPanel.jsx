@@ -3,6 +3,7 @@ import { getDisplayName, getComments, shorten, localName } from '../utils/ttlPar
 import { InstanceTextEditor, InstanceDataEditor, InstanceClassEditor } from './InstanceEditor'
 import { ClassEditor, PropertyEditor } from './SchemaEditor'
 import { classDeleteChoices } from './RowEdit'
+import PrefixSection from './PrefixSection'
 
 function copyToClipboard(text, showToast) {
   navigator.clipboard.writeText(text).then(() => showToast('URI를 복사했습니다'))
@@ -215,7 +216,7 @@ function pickLang(items, lang) {
   return items.filter(i => i.lang === items[0].lang)
 }
 
-function OntologyOverview({ ontology, lang, fileName, showToast, onClose }) {
+function OntologyOverview({ ontology, lang, fileName, showToast, onClose, onUpdatePrefixes }) {
   const info = ontology.ontologyInfo?.[0]
   const anns = info?.annotations ?? []
   const byP = ps => ps.flatMap(p => anns.filter(a => a.p === p))
@@ -277,6 +278,10 @@ function OntologyOverview({ ontology, lang, fileName, showToast, onClose }) {
 
         {rest.length > 0 && <Section title="Annotations" count={rest.length}>{values(rest)}</Section>}
 
+        <Section title="Prefixes" count={Object.keys(ontology.prefixes).length || null}>
+          <PrefixSection ontology={ontology} onUpdate={onUpdatePrefixes} showToast={showToast} />
+        </Section>
+
         <Section title="Contents">
           <dl className="overview-counts">
             {counts.map(([k, n]) => (
@@ -289,11 +294,11 @@ function OntologyOverview({ ontology, lang, fileName, showToast, onClose }) {
   )
 }
 
-export default function DetailPanel({ ontology, selectedItem, onSelectClass, onSelectProperty, onSelectInstance, showToast, lang, onDelete, onEdit, onClose, onUpdateInstance, onUpdateTypes, onUpdateSchema, fileName }) {
+export default function DetailPanel({ ontology, selectedItem, onSelectClass, onSelectProperty, onSelectInstance, showToast, lang, onDelete, onEdit, onClose, onUpdateInstance, onUpdateTypes, onUpdateSchema, onUpdatePrefixes, fileName }) {
   if (!ontology || !selectedItem) return null
 
   const { type, uri } = selectedItem
-  if (type === 'ontology') return <OntologyOverview ontology={ontology} lang={lang} fileName={fileName} showToast={showToast} onClose={onClose} />
+  if (type === 'ontology') return <OntologyOverview ontology={ontology} lang={lang} fileName={fileName} showToast={showToast} onClose={onClose} onUpdatePrefixes={onUpdatePrefixes} />
   const links = { ontology, onSelectClass, lang }
 
   if (type === 'instance') {

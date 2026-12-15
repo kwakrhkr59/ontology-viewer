@@ -314,6 +314,7 @@ export default function App() {
   const handleSelectClass    = useCallback((uri) => select({ type: 'class', uri }), [select])
   const handleSelectProperty = useCallback((uri, type) => select({ type, uri }), [select])
   const handleSelectInstance = useCallback((uri) => select({ type: 'instance', uri }), [select])
+  const updatePrefixes       = useCallback(prefixes => setOntology(prev => ({ ...prev, prefixes })), [setOntology])
   const openOverview         = useCallback(() => select({ type: 'ontology', uri: '' }), [select])
   const closeDetail          = useCallback(() => setDetailOpen(false), [])
   const clearSelection       = useCallback(() => setSelectedItem(null), [])
@@ -758,6 +759,7 @@ export default function App() {
                 onUpdateSchema={editMode ? updateSchema : undefined}
                 onClose={closeDetail}
                 fileName={fileName}
+                onUpdatePrefixes={editMode ? updatePrefixes : undefined}
               />
             </aside>
           )}
