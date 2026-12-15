@@ -1655,3 +1655,25 @@ body { touch-action: manipulation; }
 .row-pop-note { display: block; font-size: 12px; color: var(--text2); }
 .row-pop-btns { display: flex; flex-wrap: wrap; gap: 6px; }
 .row-pop-btns .tree-confirm-btn { height: 28px; font-size: 12px; padding: 0 12px; }
+
+/* Prefixes (온톨로지 정보) */
+/* Prefixes — 다른 구역(.detail-values)과 같은 두 줄 구조: 위에 이름·표시·개수, 아래에 주소 */
+.pfx-item { padding: 6px 0; border-top: 1px solid var(--surface3); }
+.pfx-item:first-child { border-top: none; padding-top: 0; }
+.pfx-head { display: flex; align-items: center; gap: 6px; min-height: 22px; }
+.pfx-head > .rename-box { flex: 0 1 140px; }
+.pfx-name { font-family: Consolas, 'SFMono-Regular', monospace; font-size: 12px; font-weight: 700; color: var(--accent-d); }
+.pfx-meta { display: inline-flex; align-items: center; gap: 2px; margin-left: auto; flex-shrink: 0; min-height: 20px; }
+.pfx-count { font-size: 11px; color: var(--text3); }
+.pfx-acts { display: none; gap: 2px; }
+.pfx-item:hover .pfx-acts, .pfx-item:focus-within .pfx-acts { display: inline-flex; }
+.pfx-item:hover .pfx-meta:has(.pfx-acts) .pfx-count, .pfx-item:focus-within .pfx-meta:has(.pfx-acts) .pfx-count { display: none; }
+.pfx-ns { margin-top: 1px; line-height: 1.6; }
+.pfx-row.is-std .pfx-name { color: var(--text3); }
+.pfx-row.is-std .pfx-ns { color: var(--text3); }
+.pfx-add { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 10px; padding-top: 10px; border-top: 1px dashed var(--border); }
+.pfx-input { flex: 1 1 0; min-width: 0; height: 28px; padding: 0 8px; border: 1px solid var(--border); border-radius: 6px; background: var(--surface); color: var(--text); font-family: Consolas, 'SFMono-Regular', monospace; font-size: 11.5px; box-sizing: border-box; }
+.pfx-input--name { flex: 0 0 76px; }
+.pfx-input:focus { outline: none; border-color: var(--accent); }
+.pfx-add-btn { flex: none; height: 28px; padding: 0 12px; border: 1px solid var(--accent); border-radius: 6px; background: var(--accent); color: #fff; font-size: 12px; font-weight: 600; cursor: pointer; }
+.pfx-error { flex: 1 0 100%; margin: 0; font-size: 11.5px; color: #B91C1C; }
