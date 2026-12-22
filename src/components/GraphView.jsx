@@ -1044,6 +1044,18 @@ export default function GraphView({ ontology, selectedItem, onSelectClass, onSel
     }
   }
 
+  // ids 에 든 인스턴스가 exists 인 다른 인스턴스와 맺은 관계선. Class 를 열 때 인스턴스끼리의 관계도 함께 그린다.
+  function instanceLinks(ont, ids, exists) {
+    const links = new Map()
+    ids.forEach(id => {
+      const inst = ont.instances[id]
+      if (!inst) return
+      inst.out.forEach(({ p, id: t }) => { if (exists(t)) { const e = assertionEdge(ont, p, id, t); links.set(e.data.id, e) } })
+      inst.in.forEach(({ p, id: s }) => { if (exists(s)) { const e = assertionEdge(ont, p, s, id); links.set(e.data.id, e) } })
+    })
+    return [...links.values()]
+  }
+
   function instanceNeighbors(ont, uri) {
     const inst  = ont.instances[uri]
     const edges = new Map()
@@ -1119,9 +1131,13 @@ export default function GraphView({ ontology, selectedItem, onSelectClass, onSel
     const shown     = new Set([uri, ...ids.filter(id => !ont.instances[id]), ...instances.slice(0, PAGE_SIZE)])
     const rest      = instances.length - Math.min(instances.length, PAGE_SIZE)
 
+    const drawn = new Map(edges.filter(e => shown.has(e.data.source) && shown.has(e.data.target)).map(e => [e.data.id, e]))
+    if (showInstancesRef.current) {
+      instanceLinks(ont, [...shown], id => shown.has(id)).forEach(e => drawn.set(e.data.id, e))
+    }
     const elements = [
       ...[...shown].map(id => nodeSpec(id, ont, id === uri)),
-      ...edges.filter(e => shown.has(e.data.source) && shown.has(e.data.target)),
+      ...drawn.values(),
     ]
     if (rest > 0) {
       elements.push(
@@ -1378,6 +1394,13 @@ export default function GraphView({ ontology, selectedItem, onSelectClass, onSel
     const exists    = id => cy.getElementById(id).nonempty() || pageSet.has(id)
     const newEdges  = edges.filter(e =>
       cy.getElementById(e.data.id).empty() && exists(e.data.source) && exists(e.data.target))
+    // 새로 나온 인스턴스가 이미 그려진 인스턴스와 맺은 관계도 이어 준다.
+    if (showInstancesRef.current) {
+      const have = new Set(newEdges.map(e => e.data.id))
+      instanceLinks(ont, pageIds, exists).forEach(e => {
+        if (!have.has(e.data.id) && cy.getElementById(e.data.id).empty()) newEdges.push(e)
+      })
+    }
 
     if (!pageIds.length && !newEdges.length && !(only && restCount > 0)) {
       if (!only) showToastRef.current('더 펼칠 항목이 없습니다')
@@ -1414,7 +1437,7 @@ export default function GraphView({ ontology, selectedItem, onSelectClass, onSel
     // 이 확장이 필요로 하는 요소(이미 있던 것 포함)의 소유자로 등록
     const ids = new Set()
     nodeIds.forEach(id => { if (cy.getElementById(id).nonempty()) ids.add(id) })
-    edges.forEach(e => { if (cy.getElementById(e.data.id).nonempty()) ids.add(e.data.id) })
+    ;[...edges, ...newEdges].forEach(e => { if (cy.getElementById(e.data.id).nonempty()) ids.add(e.data.id) })
     if (restCount > 0) { ids.add(moreId); ids.add(moreEdgeId) }
     const prevIds = expansionsRef.current.get(uri) ?? new Set()
     ids.forEach(id => {
@@ -1811,6 +1834,12 @@ export default function GraphView({ ontology, selectedItem, onSelectClass, onSel
         edges.set(e.data.id, e)
         owned.add(e.data.id)
       })
+      // 인스턴스끼리의 관계선
+      instanceLinks(ont, page, exists).forEach(e => {
+        if (cy.getElementById(e.data.id).nonempty()) return
+        edges.set(e.data.id, e)
+        owned.add(e.data.id)
+      })
       if (addMore) { owned.add(moreId); owned.add(moreEdgeId) }
       owned.forEach(id => {
         if (!ownersRef.current.has(id)) ownersRef.current.set(id, new Set())
@@ -2104,8 +2133,10 @@ export default function GraphView({ ontology, selectedItem, onSelectClass, onSel
     requestAnimationFrame(() => {
       if (cyRef.current !== cy || cy.destroyed()) return
       // 고른 노드의 둘레, 없으면 고른 속성의 연결을 남기고 나머지를 흐리게 한다.
-      const hood = center?.nonempty()
-        ? center.closedNeighborhood()
+      // 둘레에 놓인 인스턴스끼리의 관계선도 함께 남긴다.
+      const around = center?.nonempty() ? center.closedNeighborhood() : null
+      const hood = around
+        ? around.union(around.nodes().edgesWith(around.nodes()).filter(e => e.id().startsWith('as_')))
         : highlightRef.current?.reduce((acc, id) => acc.union(cy.getElementById(id)), cy.collection())
       if (!hood) {
         els.removeClass('dim')
